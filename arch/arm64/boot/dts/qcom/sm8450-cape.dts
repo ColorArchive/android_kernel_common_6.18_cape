@@ -24,8 +24,7 @@
 	};
 
 	chosen: chosen {
-		bootargs = "console=ttyMSM0,115200n8";
-		stdout-path = "serial0:115200n8";
+		bootargs = "console=ttynull";
 	};
 
 	pmic-glink {
@@ -385,9 +384,10 @@
 };
 
 &pcie0_phy {
+	compatible = "oneplus,cape-pcie-phy", "qcom,sm8450-qmp-gen3x1-pcie-phy";
 	status = "okay";
 	vdda-phy-supply = <&vreg_l5b_0p88>;
-	vdda-pll-supply = <&vreg_l6b_1p2>;
+	vdda-pll-supply = <&vreg_l10c_1p2>;
 };
 
 &gpi_dma0 {
@@ -408,22 +408,38 @@
 
 &remoteproc_adsp {
 	status = "okay";
-	firmware-name = "qcom/sm8450/adsp.mbn";
+	firmware-name = "adsp.mdt";
+	oneplus,boot-on-demand;
+};
+
+/* The working Cape boot reserves the entire low video/ADSP range for ADSP. */
+&adsp_mem {
+	reg = <0x0 0x85700000 0x0 0x2800000>;
+};
+
+&video_mem {
+	status = "disabled";
 };
 
 &remoteproc_cdsp {
 	status = "okay";
-	firmware-name = "qcom/sm8450/cdsp.mbn";
+	firmware-name = "cdsp.mdt";
 };
 
 &remoteproc_mpss {
 	status = "okay";
-	firmware-name = "qcom/sm8450/modem.mbn";
+	firmware-name = "modem.mdt";
 };
 
 &remoteproc_slpi {
 	status = "okay";
-	firmware-name = "qcom/sm8450/slpi.mbn";
+	firmware-name = "slpi.mdt";
+	oneplus,boot-on-demand;
+};
+
+/* Match the SLPI reservation in the working Cape boot. */
+&slpi_mem {
+	reg = <0x0 0x87f00000 0x0 0x1a00000>;
 };
 
 &sdhc_2 {
@@ -649,8 +665,9 @@
  *    downstream waipio-sde-display.dtsi) WITHOUT no-map: keeps it in the linear map
  *    for op66_fbprintk's phys_to_virt(FB_PHYS) while preventing the buddy allocator
  *    from handing out framebuffer pages.
- * 2) Force usb_1 into peripheral high-speed mode without usb-role-switch for initial
- *    bring-up so the UDC registers immediately without waiting for ADSP/pmic_glink.
+ * 2) Keep the validated USB2-only data path while retaining the PMIC GLINK role
+ *    switch. The role switch is required to deliver Type-C detach/attach events
+ *    back to DWC3 and to re-arm the QCOM VBUS-valid path on reconnect.
  */
 &reserved_memory {
 	splash_memory: splash_region@b8000000 {
@@ -660,12 +677,16 @@
 };
 
 &usb_1 {
-	dr_mode = "peripheral";
+	dr_mode = "otg";
 	maximum-speed = "high-speed";
 	phys = <&usb_1_hsphy>;
 	phy-names = "usb2-phy";
 	qcom,select-utmi-as-pipe-clk;
-	/delete-property/ usb-role-switch;
+	/* Match Cape's downstream HS PHY low-power restrictions. */
+	snps,usb2-gadget-lpm-disable;
+	snps,dis_u2_susphy_quirk;
+	snps,dis_u3_susphy_quirk;
+	usb-role-switch;
 	status = "okay";
 };
 
@@ -873,6 +894,16 @@
 		reset-gpios = <&pm8350c_gpios 7 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&eusb2_reset_default>;
+		qcom,param-override-seq =
+			<0x63 0x08>,
+			<0x00 0x07>,
+			<0x40 0x06>,
+			<0x03 0x0a>;
+		qcom,param-override-seq-host =
+			<0x62 0x08>,
+			<0x00 0x07>,
+			<0x40 0x06>,
+			<0x03 0x0a>;
 	};
 };
 
@@ -937,6 +968,151 @@
 };
 
 &soc {
+	qcom,msm_gsi {
+		compatible = "qcom,msm_gsi";
+	};
+
+	qcom,rmnet-ipa {
+		compatible = "qcom,rmnet-ipa3";
+		qcom,rmnet-ipa-ssr;
+		qcom,ipa-platform-type-msm;
+		qcom,ipa-advertise-sg-support;
+		qcom,ipa-napi-enable;
+	};
+
+	qcom,ipa_fws {
+		compatible = "qcom,pil-tz-generic";
+		qcom,pas-id = <0xf>;
+		qcom,firmware-name = "ipa_fws";
+		qcom,pil-force-shutdown;
+		status = "disabled";
+	};
+
+	ipa_hw: qcom,ipa@3e00000 {
+		compatible = "qcom,ipa";
+		reg = <0x03e00000 0x84000>, <0x03e04000 0xfc000>;
+		reg-names = "ipa-base", "gsi-base";
+		pas-ids = <0xf>;
+		firmware-names = "ipa_fws";
+		memory-regions = <&ipa_gsi_mem>;
+		qcom,ipa-cfg-offset = <0x0140000>;
+		interrupts = <GIC_SPI 654 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 432 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "ipa-irq", "gsi-irq";
+		qcom,ipa-hw-ver = <22>;
+		qcom,ipa-hw-mode = <0>;
+		qcom,platform-type = <1>;
+		qcom,ee = <0>;
+		qcom,entire-ipa-block-size = <0x200000>;
+		qcom,use-ipa-tethering-bridge;
+		qcom,modem-cfg-emb-pipe-flt;
+		qcom,ipa-wdi3-over-gsi;
+		qcom,arm-smmu;
+		qcom,smmu-fast-map;
+		qcom,use-64-bit-dma-mask;
+		qcom,ipa-endp-delay-wa-v2;
+		qcom,ipa-ulso-wa;
+		qcom,lan-rx-napi;
+		qcom,tx-napi;
+		qcom,tx-poll;
+		qcom,wan-use-skb-page;
+		qcom,rmnet-ctl-enable;
+		qcom,rmnet-ll-enable;
+		qcom,ipa-uc-holb-monitor;
+		qcom,ipa-holb-monitor-poll-period = <5>;
+		qcom,ipa-holb-monitor-max-cnt-wlan = <10>;
+		qcom,ipa-holb-monitor-max-cnt-usb = <10>;
+		qcom,ipa-holb-monitor-max-cnt-11ad = <10>;
+		qcom,register-collection-on-crash;
+		qcom,testbus-collection-on-crash;
+		qcom,non-tn-collection-on-crash;
+		qcom,tx-wrapper-cache-max-size = <400>;
+		qcom,ipa-gpi-event-rp-ddr;
+		qcom,ulso-supported;
+		qcom,ulso-ip-id-min-linux-val = <0>;
+		qcom,ulso-ip-id-max-linux-val = <0xffff>;
+		qcom,ulso-ip-id-min-windows-val = <0>;
+		qcom,ulso-ip-id-max-windows-val = <0x7fff>;
+		qcom,max_num_smmu_cb = <4>;
+		clock-names = "core_clk";
+		clocks = <&clock_rpmh RPMH_IPA_CLK>;
+		qcom,interconnect,num-cases = <5>;
+		qcom,interconnect,num-paths = <3>;
+		interconnects = <&aggre2_noc MASTER_IPA &gem_noc SLAVE_LLCC>,
+				<&mc_virt MASTER_LLCC &mc_virt SLAVE_EBI1>,
+				<&gem_noc MASTER_APPSS_PROC &config_noc SLAVE_IPA_CFG>;
+		interconnect-names = "ipa_to_llcc", "llcc_to_ebi1", "appss_to_ipa";
+		qcom,no-vote = <0 0 0 0 0 0>;
+		qcom,svs2 = <590000 0 590000 1900000 0 76800>;
+		qcom,svs = <1200000 0 1200000 2800000 0 150000>;
+		qcom,nominal = <2400000 0 2400000 5500000 0 400000>;
+		qcom,turbo = <3600000 0 3600000 5500000 0 400000>;
+		qcom,bus-vector-names = "MIN", "SVS2", "SVS", "NOMINAL", "TURBO";
+		qcom,throughput-threshold = <2000 4000 8000>;
+		qcom,scaling-exceptions = <>;
+
+		qcom,smp2p_map_ipa_1_out {
+			compatible = "qcom,smp2p-map-ipa-1-out";
+			qcom,smem-states = <&ipa_smp2p_out 0>;
+			qcom,smem-state-names = "ipa-smp2p-out";
+		};
+
+		qcom,smp2p_map_ipa_1_in {
+			compatible = "qcom,smp2p-map-ipa-1-in";
+			interrupts-extended = <&ipa_smp2p_in 0 0>;
+			interrupt-names = "ipa-smp2p-in";
+		};
+
+		ipa_smmu_ap: ipa_smmu_ap {
+			compatible = "qcom,ipa-smmu-ap-cb";
+			iommus = <&apps_smmu 0x5c0 0x0>;
+			qcom,iommu-dma-addr-pool = <0x20000000 0x20000000>;
+			qcom,additional-mapping = <0x146a8000 0x146a8000 0x2000>;
+			qcom,iommu-dma = "atomic";
+			dma-coherent;
+			qcom,ipa-q6-smem-size = <36864>;
+		};
+
+		ipa_smmu_wlan: ipa_smmu_wlan {
+			compatible = "qcom,ipa-smmu-wlan-cb";
+			iommus = <&apps_smmu 0x5c1 0x0>;
+			qcom,iommu-dma = "atomic";
+		};
+
+		ipa_smmu_uc: ipa_smmu_uc {
+			compatible = "qcom,ipa-smmu-uc-cb";
+			iommus = <&apps_smmu 0x5c2 0x0>;
+			qcom,iommu-dma-addr-pool = <0x20000000 0x20000000>;
+			qcom,iommu-dma = "atomic";
+		};
+
+		ipa_smmu_11ad: ipa_smmu_11ad {
+			compatible = "qcom,ipa-smmu-11ad-cb";
+			iommus = <&apps_smmu 0x5c3 0x0>;
+			dma-coherent;
+			qcom,shared-cb;
+			qcom,iommu-group = <>;
+		};
+	};
+
+	qcom,msm-adsp-loader {
+		compatible = "qcom,adsp-loader";
+		qcom,rproc-handle = <&remoteproc_adsp>;
+		status = "okay";
+	};
+
+	qcom,msm-cdsp-loader {
+		compatible = "qcom,cdsp-loader";
+		qcom,rproc-handle = <&remoteproc_cdsp>;
+		status = "okay";
+	};
+
+	qcom,msm-slpi-loader {
+		compatible = "qcom,slpi-loader";
+		qcom,rproc-handle = <&remoteproc_slpi>;
+		status = "okay";
+	};
+
 	shmbridge {
 		compatible = "qcom,tee-shared-memory-bridge";
 	};
@@ -963,6 +1139,13 @@
 };
 
 &soc {
+	qmp_aop: qcom,qmp-aop {
+		compatible = "qcom,qmp-mbox";
+		qcom,qmp = <&aoss_qmp>;
+		label = "aop";
+		#mbox-cells = <1>;
+	};
+
 	qmp_tme: qcom,qmp-tme {
 		compatible = "qcom,qmp-mbox";
 		qcom,remote-pid = <0x0e>;
@@ -1020,7 +1203,7 @@
 
 		qcom,gpu-model = "Adreno730v3";
 		qcom,chipid = <0x07030002>;
-		qcom,initial-pwrlevel = <9>;
+		qcom,initial-pwrlevel = <4>;
 		qcom,no-nap;
 		qcom,min-access-length = <32>;
 		qcom,ubwc-mode = <4>;
@@ -1186,9 +1369,14 @@
 		clock-names = "gmu_clk", "cxo_clk", "axi_clk",
 			      "memnoc_clk", "ahb_clk", "hub_clk";
 
+		mboxes = <&qmp_aop 0>;
+		mbox-names = "aop";
+
 		iommus = <&adreno_smmu 0x5 0x400>;
 		qcom,iommu-dma = "disabled";
 	};
 };
 
 #include "sm8450-cape-charger.dtsi"
+#include "sm8450-cape-touch.dtsi"
+#include "sm8450-cape-connectivity.dtsi"

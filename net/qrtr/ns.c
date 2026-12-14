@@ -773,7 +773,7 @@ int qrtr_ns_init(void)
 
 	ret = kernel_bind(qrtr_ns.sock, (struct sockaddr *)&sq, sizeof(sq));
 	if (ret < 0) {
-		pr_err("failed to bind to socket\n");
+		pr_err("failed to bind nameservice socket: %d\n", ret);
 		goto err_wq;
 	}
 

@@ -2430,6 +2430,8 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 			 */
 			qcadev->bt_power->pwrseq = devm_pwrseq_get(&serdev->dev,
 								   "bluetooth");
+			if (PTR_ERR_OR_ZERO(qcadev->bt_power->pwrseq) == -EPROBE_DEFER)
+				return -EPROBE_DEFER;
 
 			/*
 			 * Some modules have BT_EN enabled via a hardware pull-up,

@@ -10390,7 +10390,7 @@ static void oplus_chg_get_battery_data(struct oplus_chg_chip *chip)
 		chip->chg_ops->input_current_write(USB_AICL_ENHANCE_CURR);
 	}
 
-	if (!chip->is_gauge_ready && chip->soc >= 0 && chip->soc <= OPLUS_FULL_SOC)
+	if (!chip->is_gauge_ready && chip->batt_volt > 2000 && chip->soc >= 0 && chip->soc <= OPLUS_FULL_SOC)
 		chip->is_gauge_ready = true;
 
 	if (chip->rsd.smooth_switch_v2) {
@@ -10409,6 +10409,12 @@ static void oplus_chg_get_battery_data(struct oplus_chg_chip *chip)
 		ui_soc_cp_flag  = 0;
 	}
 	if (ui_soc_cp_flag == 0) {
+		/* Wait for ADSP/pmic_glink to come up before latching initial ui_soc or rtc_soc. */
+		if (chip->batt_volt <= 2000) {
+			chip->is_gauge_ready = false;
+			chip->soc = 50;
+			goto next;
+		}
 		if ((chip->soc < 0 || chip->soc > 100) && retry_counts < RETRY_COUNTS) {
 			charger_xlog_printk(CHG_LOG_CRTI,
 					    "[Battery]oplus_chg_get_battery_data, chip->soc[%d],retry_counts[%d]\n",
@@ -10428,7 +10434,8 @@ static void oplus_chg_get_battery_data(struct oplus_chg_chip *chip)
 		}
 		ui_soc_cp_flag = 1;
 		chg_err("[rtc=%d shutdown=%d soc=%d]\n", chip->chg_ops->get_rtc_soc(), chip->shutdown_uisoc, chip->soc);
-		if (chip->chg_ops->get_rtc_soc() > 100 || (chip->chg_ops->get_rtc_soc() <= 0)) {
+		if (chip->chg_ops->get_rtc_soc() > 100 || (chip->chg_ops->get_rtc_soc() <= 0) ||
+		    (chip->chg_ops->get_rtc_soc() <= 5 && chip->batt_volt > 3600 && chip->smooth_soc > 20)) {
 			chip->soc_load = chip->shutdown_uisoc;
 			if (chip->shutdown_uisoc >= 0 && chip->shutdown_uisoc <= OPLUS_FULL_SOC &&
 			    abs(chip->shutdown_uisoc - chip->smooth_soc) <= 5) {
@@ -11012,7 +11019,8 @@ static bool oplus_chg_soc_reduce_slow_when_1(struct oplus_chg_chip *chip)
 		vbat_keep_soc_1 = chip->vbatt_soc_1;
 	}
 
-	if (chip->batt_exist == false) {
+	if (chip->batt_exist == false || !chip->is_gauge_ready || chip->batt_volt <= 2000) {
+		reduce_count = 0;
 		return false;
 	}
 	if (chip->charger_exist) {
@@ -11061,7 +11069,8 @@ static bool oplus_chg_soc_reduce_to_shutdown(struct oplus_chg_chip *chip)
 	static bool uisoc_keep_1_recorded = false;
 	int soc_0_withchg, soc_0_withoutchg;
 
-	if (chip->batt_exist == false) {
+	if (chip->batt_exist == false || !chip->is_gauge_ready || chip->batt_volt <= 2000) {
+		reduce_count = 0;
 		return false;
 	}
 

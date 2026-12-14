@@ -672,7 +672,7 @@ struct qcom_sysmon *qcom_add_sysmon_subdev(struct rproc *rproc,
 	ret = qmi_handle_init(&sysmon->qmi, SSCTL_MAX_MSG_LEN, &ssctl_ops,
 			      qmi_indication_handler);
 	if (ret < 0) {
-		dev_err(sysmon->dev, "failed to initialize qmi handle\n");
+		dev_err(sysmon->dev, "failed to initialize qmi handle: %d\n", ret);
 		kfree(sysmon);
 		return ERR_PTR(ret);
 	}

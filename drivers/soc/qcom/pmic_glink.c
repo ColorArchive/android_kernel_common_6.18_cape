@@ -16,6 +16,7 @@
 #include <linux/soc/qcom/qti_pmic_glink.h>
 #include <linux/workqueue.h>
 #include <linux/spinlock.h>
+#include <linux/srcu.h>
 
 #define PMIC_GLINK_SEND_TIMEOUT (5 * HZ)
 
@@ -73,10 +74,13 @@ struct pmic_glink_vclient {
 
 static LIST_HEAD(pmic_glink_vclients);
 static DEFINE_MUTEX(pmic_glink_vclients_lock);
+DEFINE_STATIC_SRCU(pmic_glink_vclients_srcu);
 static struct workqueue_struct *pmic_glink_vendor_wq;
+static struct workqueue_struct *pmic_glink_notify_wq;
 
 struct pmic_glink_vendor_msg {
 	struct work_struct work;
+	struct pmic_glink *pg;
 	u32 owner;
 	size_t len;
 	u8 data[];
@@ -86,55 +90,59 @@ static void pmic_glink_vendor_rx(struct work_struct *work)
 {
 	struct pmic_glink_vendor_msg *msg = container_of(work, struct pmic_glink_vendor_msg, work);
 	struct pmic_glink_vclient *vc;
-	int (*cb)(void *priv, void *data, size_t len) = NULL;
-	void *priv = NULL;
+	int index;
 
-	mutex_lock(&pmic_glink_vclients_lock);
-	list_for_each_entry(vc, &pmic_glink_vclients, node) {
-		if (vc->id == msg->owner && vc->msg_cb) {
-			cb = vc->msg_cb;
-			priv = vc->priv;
+	index = srcu_read_lock(&pmic_glink_vclients_srcu);
+	list_for_each_entry_rcu(vc, &pmic_glink_vclients, node,
+			       srcu_read_lock_held(&pmic_glink_vclients_srcu)) {
+		if (READ_ONCE(vc->pg) == msg->pg && vc->id == msg->owner && vc->msg_cb) {
+			vc->msg_cb(vc->priv, msg->data, msg->len);
 			break;
 		}
 	}
-	mutex_unlock(&pmic_glink_vclients_lock);
-
-	if (cb)
-		cb(priv, msg->data, msg->len);
+	srcu_read_unlock(&pmic_glink_vclients_srcu, index);
 	kfree(msg);
 }
 
-static void pmic_glink_vendor_queue(const void *data, size_t len, u32 owner)
+static void pmic_glink_vendor_queue(struct pmic_glink *pg, const void *data,
+				  size_t len, u32 owner)
 {
 	struct pmic_glink_vendor_msg *msg;
+	const struct pmic_glink_hdr *hdr = data;
 	bool found = false;
 	struct pmic_glink_vclient *vc;
+	int index;
 
-	mutex_lock(&pmic_glink_vclients_lock);
-	list_for_each_entry(vc, &pmic_glink_vclients, node) {
-		if (vc->id == owner) {
+	index = srcu_read_lock(&pmic_glink_vclients_srcu);
+	list_for_each_entry_rcu(vc, &pmic_glink_vclients, node,
+			       srcu_read_lock_held(&pmic_glink_vclients_srcu)) {
+		if (READ_ONCE(vc->pg) == pg && vc->id == owner) {
 			found = true;
 			break;
 		}
 	}
-	mutex_unlock(&pmic_glink_vclients_lock);
+	srcu_read_unlock(&pmic_glink_vclients_srcu, index);
 	if (!found || !pmic_glink_vendor_wq)
 		return;
 
 	msg = kmalloc(sizeof(*msg) + len, GFP_ATOMIC);
 	if (!msg)
 		return;
+	msg->pg = pg;
 	msg->owner = owner;
 	msg->len = len;
 	memcpy(msg->data, data, len);
 	INIT_WORK(&msg->work, pmic_glink_vendor_rx);
-	queue_work(pmic_glink_vendor_wq, &msg->work);
+	/* Notifications can query properties and wait for a response callback. */
+	queue_work(le32_to_cpu(hdr->type) == PMIC_GLINK_NOTIFY ?
+		   pmic_glink_notify_wq : pmic_glink_vendor_wq, &msg->work);
 }
 
 struct pmic_glink_client *pmic_glink_register_client(struct device *dev,
 			const struct pmic_glink_client_data *client_data)
 {
 	struct pmic_glink_vclient *vc;
+	struct pmic_glink *pg;
 
 	if (!client_data)
 		return ERR_PTR(-EINVAL);
@@ -147,18 +155,21 @@ struct pmic_glink_client *pmic_glink_register_client(struct device *dev,
 	vc->state_cb = client_data->state_cb;
 	vc->priv = client_data->priv;
 
-	mutex_lock(&pmic_glink_vclients_lock);
-	if (!__pmic_glink) {
-		mutex_unlock(&pmic_glink_vclients_lock);
+	guard(mutex)(&__pmic_glink_lock);
+	pg = __pmic_glink;
+	if (!pg) {
 		kfree(vc);
 		return ERR_PTR(-EPROBE_DEFER);
 	}
-	vc->pg = __pmic_glink;
-	list_add_tail(&vc->node, &pmic_glink_vclients);
+	guard(mutex)(&pg->state_lock);
+	vc->pg = pg;
+	mutex_lock(&pmic_glink_vclients_lock);
+	list_add_tail_rcu(&vc->node, &pmic_glink_vclients);
 	mutex_unlock(&pmic_glink_vclients_lock);
 
 	if (vc->state_cb)
-		vc->state_cb(vc->priv, PMIC_GLINK_STATE_UP);
+		vc->state_cb(vc->priv, pg->client_state == SERVREG_SERVICE_STATE_UP ?
+			     PMIC_GLINK_STATE_UP : PMIC_GLINK_STATE_DOWN);
 
 	return (struct pmic_glink_client *)vc;
 }
@@ -172,8 +183,9 @@ int pmic_glink_unregister_client(struct pmic_glink_client *client)
 		return -EINVAL;
 
 	mutex_lock(&pmic_glink_vclients_lock);
-	list_del(&vc->node);
+	list_del_rcu(&vc->node);
 	mutex_unlock(&pmic_glink_vclients_lock);
+	synchronize_srcu(&pmic_glink_vclients_srcu);
 	kfree(vc);
 
 	return 0;
@@ -185,10 +197,14 @@ int pmic_glink_write(struct pmic_glink_client *client, void *data, size_t len)
 	struct pmic_glink_vclient *vc = (struct pmic_glink_vclient *)client;
 	struct pmic_glink *pg;
 
-	if (!vc || !vc->pg)
+	if (!vc)
 		return -EINVAL;
+	guard(mutex)(&__pmic_glink_lock);
 	pg = vc->pg;
-	if (!pg->ept)
+	if (!pg)
+		return -ENODEV;
+	guard(mutex)(&pg->state_lock);
+	if (pg->client_state != SERVREG_SERVICE_STATE_UP || !pg->ept)
 		return -ECONNRESET;
 
 	return rpmsg_send(pg->ept, data, len);
@@ -300,7 +316,7 @@ static int pmic_glink_rpmsg_callback(struct rpmsg_device *rpdev, void *data,
 	}
 	spin_unlock_irqrestore(&pg->client_lock, flags);
 
-	pmic_glink_vendor_queue(data, len, le32_to_cpu(hdr->owner));
+	pmic_glink_vendor_queue(pg, data, len, le32_to_cpu(hdr->owner));
 
 	return 0;
 }
@@ -357,16 +373,19 @@ static void pmic_glink_state_notify_clients(struct pmic_glink *pg)
 
 	if (new_state != pg->client_state) {
 		struct pmic_glink_vclient *vc;
+		int index;
 
 		spin_lock_irqsave(&pg->client_lock, flags);
 		list_for_each_entry(client, &pg->clients, node)
 			client->pdr_notify(client->priv, new_state);
 		spin_unlock_irqrestore(&pg->client_lock, flags);
-		mutex_lock(&pmic_glink_vclients_lock);
-		list_for_each_entry(vc, &pmic_glink_vclients, node)
-			if (vc->state_cb)
-				vc->state_cb(vc->priv, new_state);
-		mutex_unlock(&pmic_glink_vclients_lock);
+		index = srcu_read_lock(&pmic_glink_vclients_srcu);
+		list_for_each_entry_rcu(vc, &pmic_glink_vclients, node,
+				       srcu_read_lock_held(&pmic_glink_vclients_srcu))
+			if (vc->pg == pg && vc->state_cb)
+				vc->state_cb(vc->priv, new_state == SERVREG_SERVICE_STATE_UP ?
+					     PMIC_GLINK_STATE_UP : PMIC_GLINK_STATE_DOWN);
+		srcu_read_unlock(&pmic_glink_vclients_srcu, index);
 		pg->client_state = new_state;
 	}
 }
@@ -507,6 +526,22 @@ out_release_pdr_handle:
 static void pmic_glink_remove(struct platform_device *pdev)
 {
 	struct pmic_glink *pg = dev_get_drvdata(&pdev->dev);
+	struct pmic_glink_vclient *vc;
+
+	mutex_lock(&__pmic_glink_lock);
+	__pmic_glink = NULL;
+	mutex_lock(&pg->state_lock);
+	pg->ept = NULL;
+	pg->pdr_state = SERVREG_SERVICE_STATE_DOWN;
+	pmic_glink_state_notify_clients(pg);
+	mutex_lock(&pmic_glink_vclients_lock);
+	list_for_each_entry(vc, &pmic_glink_vclients, node)
+		if (vc->pg == pg)
+			WRITE_ONCE(vc->pg, NULL);
+	mutex_unlock(&pmic_glink_vclients_lock);
+	mutex_unlock(&pg->state_lock);
+	mutex_unlock(&__pmic_glink_lock);
+	synchronize_srcu(&pmic_glink_vclients_srcu);
 
 	pdr_handle_release(pg->pdr);
 
@@ -516,9 +551,6 @@ static void pmic_glink_remove(struct platform_device *pdev)
 		pmic_glink_del_aux_device(pg, &pg->altmode_aux);
 	if (pg->client_mask & BIT(PMIC_GLINK_CLIENT_UCSI))
 		pmic_glink_del_aux_device(pg, &pg->ucsi_aux);
-
-	guard(mutex)(&__pmic_glink_lock);
-	__pmic_glink = NULL;
 }
 
 static const unsigned long pmic_glink_sm8450_client_mask = BIT(PMIC_GLINK_CLIENT_BATT) |
@@ -547,6 +579,12 @@ static int pmic_glink_init(void)
 	pmic_glink_vendor_wq = alloc_ordered_workqueue("pmic_glink_vendor", 0);
 	if (!pmic_glink_vendor_wq)
 		return -ENOMEM;
+	pmic_glink_notify_wq = alloc_ordered_workqueue("pmic_glink_notify", 0);
+	if (!pmic_glink_notify_wq) {
+		destroy_workqueue(pmic_glink_vendor_wq);
+		pmic_glink_vendor_wq = NULL;
+		return -ENOMEM;
+	}
 
 	ret = platform_driver_register(&pmic_glink_driver);
 	if (ret < 0)
@@ -561,6 +599,8 @@ static int pmic_glink_init(void)
 	return 0;
 
 err_wq:
+	destroy_workqueue(pmic_glink_notify_wq);
+	pmic_glink_notify_wq = NULL;
 	destroy_workqueue(pmic_glink_vendor_wq);
 	pmic_glink_vendor_wq = NULL;
 	return ret;
@@ -571,6 +611,8 @@ static void pmic_glink_exit(void)
 {
 	unregister_rpmsg_driver(&pmic_glink_rpmsg_driver);
 	platform_driver_unregister(&pmic_glink_driver);
+	destroy_workqueue(pmic_glink_notify_wq);
+	pmic_glink_notify_wq = NULL;
 	if (pmic_glink_vendor_wq) {
 		destroy_workqueue(pmic_glink_vendor_wq);
 		pmic_glink_vendor_wq = NULL;

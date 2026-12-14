@@ -5294,6 +5294,13 @@ struct wmi_vdev_set_wmm_params_cmd {
 	u32 wmm_param_type;
 } __packed;
 
+struct wmi_pdev_set_wmm_params_cmd {
+	u32 tlv_header;
+	u32 pdev_id;
+	u32 dg_type;
+	struct wmi_wmm_params wmm_params[4];
+} __packed;
+
 struct wmi_wmm_params_all_arg {
 	struct wmi_wmm_params_arg ac_be;
 	struct wmi_wmm_params_arg ac_bk;

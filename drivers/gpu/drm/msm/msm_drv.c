@@ -1110,6 +1110,22 @@ void msm_gpu_remove(struct platform_device *pdev,
 	msm_drm_uninit(&pdev->dev, ops);
 }
 
+static unsigned int op66_mdss_delay_ms;
+module_param(op66_mdss_delay_ms, uint, 0444);
+MODULE_PARM_DESC(op66_mdss_delay_ms,
+		 "Delay msm_mdss_register() in ms to preserve bootloader splash until Android starts (default: 0)");
+
+static bool op66_mdss_registered;
+
+static void op66_mdss_register_work(struct work_struct *work)
+{
+	pr_info("msm: registering MDSS after %u ms handoff delay\n", op66_mdss_delay_ms);
+	msm_mdss_register();
+	op66_mdss_registered = true;
+}
+
+static DECLARE_DELAYED_WORK(op66_mdss_work, op66_mdss_register_work);
+
 static int __init msm_drm_register(void)
 {
 	if (!modeset)
@@ -1123,7 +1139,14 @@ static int __init msm_drm_register(void)
 	msm_dp_register();
 	/* adreno_register(); disabled for msm_kgsl */
 	msm_mdp4_register();
-	msm_mdss_register();
+	if (op66_mdss_delay_ms) {
+		pr_info("msm: deferring MDSS registration by %u ms to preserve bootloader splash\n",
+			op66_mdss_delay_ms);
+		schedule_delayed_work(&op66_mdss_work, msecs_to_jiffies(op66_mdss_delay_ms));
+	} else {
+		msm_mdss_register();
+		op66_mdss_registered = true;
+	}
 
 	return 0;
 }
@@ -1131,7 +1154,9 @@ static int __init msm_drm_register(void)
 static void __exit msm_drm_unregister(void)
 {
 	DBG("fini");
-	msm_mdss_unregister();
+	cancel_delayed_work_sync(&op66_mdss_work);
+	if (op66_mdss_registered)
+		msm_mdss_unregister();
 	msm_mdp4_unregister();
 	msm_dp_unregister();
 	msm_hdmi_unregister();

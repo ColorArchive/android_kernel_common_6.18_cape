@@ -592,7 +592,7 @@ static struct platform_driver mdss_platform_driver = {
 	},
 };
 
-void __init msm_mdss_register(void)
+void msm_mdss_register(void)
 {
 	platform_driver_register(&mdss_platform_driver);
 }

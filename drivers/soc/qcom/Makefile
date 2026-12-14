@@ -42,5 +42,7 @@ obj-$(CONFIG_QCOM_PBS) +=	qcom-pbs.o
 obj-$(CONFIG_QCOM_UBWC_CONFIG) += ubwc_config.o
 
 obj-y += oplus_vintf_proc.o
+obj-y += cape_board.o
+obj-y += cape_dsp_loader.o
 
 obj-y += tmecom/

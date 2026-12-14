@@ -115,6 +115,7 @@ enum adc5_cal_val {
  * @scale_fn_type: Represents the scaling function to convert voltage
  *	physical units desired by the client for the channel.
  * @channel_name: Channel name used in device tree.
+ * @ntc_ratiometric_voltage: Report the charger NTC ratio as microvolts.
  */
 struct adc5_channel_prop {
 	unsigned int		channel;
@@ -123,6 +124,7 @@ struct adc5_channel_prop {
 	unsigned int		decimation;
 	unsigned int		sid;
 	unsigned int		prescale;
+	bool			ntc_ratiometric_voltage;
 	unsigned int		hw_settle_time;
 	unsigned int		avg_samples;
 	enum vadc_scale_fn_type	scale_fn_type;
@@ -449,6 +451,15 @@ static int adc_read_raw_common(struct iio_dev *indio_dev,
 					&adc_code_volt, &adc_code_cur);
 		if (ret)
 			return ret;
+
+		if (prop->ntc_ratiometric_voltage) {
+			if (adc_code_volt >= RATIO_MAX_ADC7)
+				return -EINVAL;
+			/* Cape's NTC tables use a 1.8 V pull-up reference. */
+			*val = div_u64((u64)adc_code_volt * 1800000,
+				       RATIO_MAX_ADC7);
+			return IIO_VAL_INT;
+		}
 
 		ret = qcom_adc5_hw_scale(prop->scale_fn_type,
 			prop->prescale,
@@ -820,6 +831,26 @@ static const struct of_device_id adc5_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, adc5_match_table);
 
+/* These OEM consumers use voltage-to-temperature tables in the charger. */
+static bool adc7_cape_ntc_voltage(const struct adc5_chip *adc,
+				const struct adc5_channel_prop *prop,
+				struct fwnode_handle *child)
+{
+	u32 scale;
+
+	if (adc->data->info != &adc7_info || prop->sid != 1 ||
+	    fwnode_property_read_u32(child, "qcom,scale-fn-type", &scale) ||
+	    scale != SCALE_HW_CALIB_DEFAULT)
+		return false;
+
+	return (prop->channel == ADC7_GPIO1_100K_PU &&
+		!strcmp(prop->channel_name, "usb_temp_adc")) ||
+	       (prop->channel == ADC7_GPIO2_100K_PU &&
+		!strcmp(prop->channel_name, "usb_supplementary_temp_adc")) ||
+	       (prop->channel == ADC7_GPIO4_100K_PU &&
+		!strcmp(prop->channel_name, "subboard_temp_adc"));
+}
+
 static int adc5_get_fw_data(struct adc5_chip *adc)
 {
 	const struct adc5_channels *adc_chan;
@@ -853,16 +884,22 @@ static int adc5_get_fw_data(struct adc5_chip *adc)
 		if (ret)
 			return ret;
 
-		prop.scale_fn_type =
-			adc->data->adc_chans[prop.channel].scale_fn_type;
-		*chan_props = prop;
 		adc_chan = &adc->data->adc_chans[prop.channel];
+		prop.scale_fn_type = adc_chan->scale_fn_type;
+		prop.ntc_ratiometric_voltage = false;
+		iio_chan->type = adc_chan->type;
+		if (adc7_cape_ntc_voltage(adc, &prop, child)) {
+			prop.scale_fn_type = SCALE_HW_CALIB_DEFAULT;
+			prop.ntc_ratiometric_voltage =
+				prop.cal_method == ADC5_RATIOMETRIC_CAL;
+			iio_chan->type = IIO_VOLTAGE;
+		}
+		*chan_props = prop;
 
 		iio_chan->channel = prop.channel;
 		iio_chan->datasheet_name = adc_chan->datasheet_name;
 		iio_chan->extend_name = prop.channel_name;
 		iio_chan->info_mask_separate = adc_chan->info_mask;
-		iio_chan->type = adc_chan->type;
 		iio_chan->address = index;
 		iio_chan++;
 		chan_props++;

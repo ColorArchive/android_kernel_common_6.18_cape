@@ -8,7 +8,6 @@
 #include <linux/aperture.h>
 #include <linux/kthread.h>
 #include <linux/sched/mm.h>
-#include <linux/module.h>
 #include <uapi/linux/sched/types.h>
 
 #include <drm/drm_drv.h>
@@ -378,17 +377,10 @@ void msm_kms_shutdown(struct platform_device *pdev)
 		drm_atomic_helper_shutdown(drm);
 }
 
-/*
- * op66: keep the bootloader splash / op66fb console on screen until the first
- * userspace atomic commit.  The in-kernel drm_log client performs an early
- * modeset at KMS post-init, which steals the panel before Android/Hwc3Drm
- * submits its first frame.  Keep it off by default; pass
- * msm.op66_early_drm_client=1 to restore the old behaviour for debugging.
- */
 static bool op66_early_drm_client;
-module_param(op66_early_drm_client, bool, 0644);
+module_param(op66_early_drm_client, bool, 0444);
 MODULE_PARM_DESC(op66_early_drm_client,
-		 "Start the in-kernel DRM client (drm_log) during KMS post-init (default: off)");
+		 "Set up kernel DRM clients before userspace first frame (default: false)");
 
 void msm_drm_kms_post_init(struct device *dev)
 {
@@ -397,7 +389,8 @@ void msm_drm_kms_post_init(struct device *dev)
 	struct drm_device *ddev = priv->dev;
 
 	drm_kms_helper_poll_init(ddev);
-	/* op66: no early modeset; the first userspace commit takes over the panel */
 	if (op66_early_drm_client)
 		drm_client_setup(ddev, NULL);
+	else
+		dev_info(dev, "deferring DRM takeover until userspace first frame\n");
 }

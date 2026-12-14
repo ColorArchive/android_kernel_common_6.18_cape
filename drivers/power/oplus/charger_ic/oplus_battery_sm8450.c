@@ -1715,7 +1715,7 @@ static void battery_chg_state_cb(void *priv, enum pmic_glink_state state)
 	pr_debug("state: %d\n", state);
 
 	atomic_set(&bcdev->state, state);
-	if (state == PMIC_GLINK_STATE_UP)
+	if (state == PMIC_GLINK_STATE_UP && READ_ONCE(bcdev->probe_complete))
 		schedule_work(&bcdev->subsys_up_work);
 }
 
@@ -1984,6 +1984,7 @@ static void battery_chg_update_usb_type_work(struct work_struct *work)
 					struct battery_chg_dev, usb_type_work);
 #endif
 	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_USB];
+	enum power_supply_type previous_type = usb_psy_desc.type;
 	int rc;
 
 	rc = read_property_id(bcdev, pst, USB_ADAP_TYPE);
@@ -2010,7 +2011,7 @@ static void battery_chg_update_usb_type_work(struct work_struct *work)
 		usb_psy_desc.type = POWER_SUPPLY_TYPE_USB;
 		break;
 	case POWER_SUPPLY_USB_TYPE_DCP:
-	case POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID:
+	case QTI_POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID:
 	case QTI_POWER_SUPPLY_USB_TYPE_HVDCP:
 	case QTI_POWER_SUPPLY_USB_TYPE_HVDCP_3:
 	case QTI_POWER_SUPPLY_USB_TYPE_HVDCP_3P5:
@@ -2053,7 +2054,7 @@ static void battery_chg_update_usb_type_work(struct work_struct *work)
 				oplus_chg_get_voocphy_support() == AP_SINGLE_CP_VOOCPHY ||
 				oplus_chg_get_voocphy_support() == AP_DUAL_CP_VOOCPHY) &&
 				g_oplus_chip && g_oplus_chip->mmi_fastchg == 0) || oplus_quirks_keep_connect_status()))
-				usb_psy_desc.type = POWER_SUPPLY_TYPE_UNKNOWN;
+				usb_psy_desc.type = POWER_SUPPLY_TYPE_USB;
 		}
 #else
 		usb_psy_desc.type = POWER_SUPPLY_TYPE_USB;
@@ -2108,6 +2109,8 @@ static void battery_chg_update_usb_type_work(struct work_struct *work)
 		last_usb_adap_type = pst->prop[USB_ADAP_TYPE];
 	}
 #endif
+	if (previous_type != usb_psy_desc.type)
+		power_supply_changed(pst->psy);
 }
 
 static void handle_notification(struct battery_chg_dev *bcdev, void *data,
@@ -2762,6 +2765,22 @@ static int usb_psy_get_prop(struct power_supply *psy,
 		return rc;
 
 	pval->intval = pst->prop[prop_id];
+	if (prop == POWER_SUPPLY_PROP_USB_TYPE) {
+		/* Translate the fixed firmware ABI only at the Linux sysfs boundary. */
+		switch (pval->intval) {
+		case QTI_POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID:
+			pval->intval = POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID;
+			break;
+		case QTI_POWER_SUPPLY_USB_TYPE_HVDCP:
+		case QTI_POWER_SUPPLY_USB_TYPE_HVDCP_3:
+		case QTI_POWER_SUPPLY_USB_TYPE_HVDCP_3P5:
+			pval->intval = POWER_SUPPLY_USB_TYPE_DCP;
+			break;
+		case POWER_SUPPLY_USB_TYPE_PD_SDP:
+			pval->intval = POWER_SUPPLY_USB_TYPE_SDP;
+			break;
+		}
+	}
 	if (prop == POWER_SUPPLY_PROP_TEMP)
 		pval->intval = DIV_ROUND_CLOSEST((int)pval->intval, 10);
 
@@ -2927,11 +2946,8 @@ static enum power_supply_property usb_props[] = {
 
 static struct power_supply_desc usb_psy_desc = {
 	.name			= "usb",
-#ifdef OPLUS_FEATURE_CHG_BASIC
-	.type			= POWER_SUPPLY_TYPE_UNKNOWN,
-#else
+	/* healthd enumerates charger supplies once, including unplugged ports. */
 	.type			= POWER_SUPPLY_TYPE_USB,
-#endif
 	.properties		= usb_props,
 	.num_properties		= ARRAY_SIZE(usb_props),
 	.get_property		= usb_psy_get_prop,
@@ -3400,6 +3416,13 @@ static void battery_chg_subsys_up_work(struct work_struct *work)
 	 * USB ICL.
 	 */
 	msleep(200);
+
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	mod_delayed_work(system_wq, &bcdev->plugin_irq_work, 0);
+	mod_delayed_work(system_wq, &bcdev->usb_type_work, 0);
+#else
+	schedule_work(&bcdev->usb_type_work);
+#endif
 
 	if (bcdev->last_fcc_ua) {
 		rc = __battery_psy_set_charge_current(bcdev,
@@ -5573,7 +5596,7 @@ void oplus_get_usbtemp_volt(struct oplus_chg_chip *chip)
 		chip->usbtemp_volt_l = usbtemp_volt_l_pre;
 		goto usbtemp_next;
 	}
-	if (bcdev->pmic_is_pm7250b == true) {
+	if (bcdev->ntc_adc_microvolt || bcdev->pmic_is_pm7250b) {
 		usbtemp_volt = usbtemp_volt / 1000;
 	} else {
 		usbtemp_volt = 18 * usbtemp_volt / 10000;
@@ -5599,7 +5622,7 @@ usbtemp_next:
 		return;
 	}
 
-	if (bcdev->pmic_is_pm7250b == true) {
+	if (bcdev->ntc_adc_microvolt || bcdev->pmic_is_pm7250b) {
 		usbtemp_volt = usbtemp_volt / 1000;
 	} else {
 		usbtemp_volt = 18 * usbtemp_volt / 10000;
@@ -5667,7 +5690,10 @@ static int oplus_get_subboard_temp(void)
 		goto exit;
 	}
 
-	if (bcdev->pmic_is_pm7250b == true) {
+	if (bcdev->ntc_adc_microvolt) {
+		subboard_temp_volt /= 1000;
+		resistance_convert_temperature_855(subboard_temp_volt, subboard_temp, i, con_temp_volt_855);
+	} else if (bcdev->pmic_is_pm7250b == true) {
 		subboard_temp = subboard_temp_volt / 100;
 	} else {
 		subboard_temp_volt = 18 * subboard_temp_volt / 10000;
@@ -8772,6 +8798,8 @@ static void oplus_plugin_irq_work(struct work_struct *work)
 		oplus_chg_wake_update_work();
 	}
 	usb_pre_plugin_status = usb_plugin_status;
+	mod_delayed_work(system_wq, &bcdev->usb_type_work, 0);
+	power_supply_changed(pst->psy);
 
 	if (bcdev->usb_in_status  == 1) {
 		if (g_oplus_chip && g_oplus_chip->usbtemp_wq_init_finished) {
@@ -8860,6 +8888,7 @@ static void oplus_apsd_done_work(struct work_struct *work)
 	}
 	adap_type = pst->prop[USB_ADAP_TYPE];
 	printk(KERN_ERR "!!! usb adap type: [%d]\n", adap_type);
+	mod_delayed_work(system_wq, &bcdev->usb_type_work, 0);
 	oplus_chg_wake_update_work();
 }
 
@@ -12496,7 +12525,30 @@ static int battery_chg_probe(struct platform_device *pdev)
 	struct pmic_glink_client_data client_data = { };
 	int rc, i;
 
+	bcdev = devm_kzalloc(dev, sizeof(*bcdev), GFP_KERNEL);
+	if (!bcdev)
+		return -ENOMEM;
+	bcdev->dev = dev;
+
 #ifdef OPLUS_FEATURE_CHG_BASIC
+	bcdev->ntc_adc_microvolt = of_property_read_bool(dev->of_node,
+						       "oplus,ntc-adc-microvolt");
+	if (bcdev->ntc_adc_microvolt) {
+		bcdev->iio.usbtemp_v_chan = devm_iio_channel_get(dev, "usb_temp_adc");
+		if (IS_ERR(bcdev->iio.usbtemp_v_chan))
+			return dev_err_probe(dev, PTR_ERR(bcdev->iio.usbtemp_v_chan),
+					     "waiting for USB left NTC\n");
+		bcdev->iio.usbtemp_sup_v_chan =
+			devm_iio_channel_get(dev, "usb_supplementary_temp_adc");
+		if (IS_ERR(bcdev->iio.usbtemp_sup_v_chan))
+			return dev_err_probe(dev, PTR_ERR(bcdev->iio.usbtemp_sup_v_chan),
+					     "waiting for USB right NTC\n");
+		bcdev->iio.subboard_temp_v_chan = devm_iio_channel_get(dev, "subboard_temp_adc");
+		if (IS_ERR(bcdev->iio.subboard_temp_v_chan))
+			return dev_err_probe(dev, PTR_ERR(bcdev->iio.subboard_temp_v_chan),
+					     "waiting for subboard NTC\n");
+	}
+
 	pr_info("battery_chg_probe start...\n");
 	if (oplus_gauge_check_chip_is_null()) {
 		gauge_chip = devm_kzalloc(&pdev->dev, sizeof(*gauge_chip), GFP_KERNEL);
@@ -12532,10 +12584,6 @@ static int battery_chg_probe(struct platform_device *pdev)
 	g_oplus_chip->pd_curr_max = 3000;
 	g_oplus_chip->pd_volt = PDO_5V;
 #endif /*OPLUS_FEATURE_CHG_BASIC*/
-
-	bcdev = devm_kzalloc(&pdev->dev, sizeof(*bcdev), GFP_KERNEL);
-	if (!bcdev)
-		return -ENOMEM;
 
 #ifdef OPLUS_FEATURE_CHG_BASIC
 	oplus_chip->pmic_spmi.bcdev_chip = bcdev;
@@ -12643,8 +12691,7 @@ static int battery_chg_probe(struct platform_device *pdev)
 	bcdev->status_wake_lock_on = false;
 #endif
 
-	atomic_set(&bcdev->state, PMIC_GLINK_STATE_UP);
-	bcdev->dev = dev;
+	atomic_set(&bcdev->state, PMIC_GLINK_STATE_DOWN);
 
 	client_data.id = MSG_OWNER_BC;
 	client_data.name = "battery_charger";
@@ -12703,8 +12750,10 @@ static int battery_chg_probe(struct platform_device *pdev)
 
 #ifdef OPLUS_FEATURE_CHG_BASIC
 	oplus_chg_track_init(bcdev);
-	oplus_usbtemp_iio_init(oplus_chip);
-	oplus_subboard_temp_iio_init(oplus_chip);
+	if (!bcdev->ntc_adc_microvolt) {
+		oplus_usbtemp_iio_init(oplus_chip);
+		oplus_subboard_temp_iio_init(oplus_chip);
+	}
 	oplus_chg_parse_custom_dt(oplus_chip);
 	oplus_chg_parse_charger_dt(oplus_chip);
 	oplus_set_flash_screen_ctrl_by_pcb_version(oplus_chip);
@@ -12778,6 +12827,9 @@ static int battery_chg_probe(struct platform_device *pdev)
 	bcdev->ic_dev->dev_ops = &pm8350b_dev_ops;
 	bcdev->ic_dev->type = ic_type;
 	probe_done = true;
+	WRITE_ONCE(bcdev->probe_complete, true);
+	if (atomic_read(&bcdev->state) == PMIC_GLINK_STATE_UP)
+		schedule_work(&bcdev->subsys_up_work);
 	if (bcdev->usb_ocm) {
 		oplus_chg_global_event(bcdev->usb_ocm, OPLUS_CHG_EVENT_ADSP_STARTED);
 		if (bcdev->usb_in_status == 1)

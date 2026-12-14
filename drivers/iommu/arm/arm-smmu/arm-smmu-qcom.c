@@ -364,6 +364,14 @@ static int qcom_adreno_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 		pgtbl_cfg->quirks |= IO_PGTABLE_QUIRK_ARM_TTBR1;
 
 	/*
+	 * KGSL ACTLR: stock DT sets qcom,actlr = <0x00 0x7ff 0x32b> for the GPU
+	 * SMMU (SID0). The 6.18 client_match path does not apply it for
+	 * "qcom,smmu-kgsl-cb", so program it here (PREFETCH_DEEP|CPRE|CMTLB).
+	 */
+	if (qcom_adreno_smmu_is_gpu_device(dev))
+		arm_smmu_cb_write(smmu, cbndx, ARM_SMMU_CB_ACTLR, 0x32b);
+
+	/*
 	 * Initialize private interface with GPU:
 	 */
 
@@ -415,6 +423,7 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 	{ .compatible = "qcom,sm6375-mdss" },
 	{ .compatible = "qcom,sm8150-mdss" },
 	{ .compatible = "qcom,sm8250-mdss" },
+	{ .compatible = "qcom,sm8450-mdss" },
 	{ .compatible = "qcom,x1e80100-mdss" },
 	{ }
 };
@@ -641,10 +650,27 @@ static const struct arm_smmu_impl qcom_adreno_smmu_v2_impl = {
 	.context_fault_needs_threaded_irq = true,
 };
 
+static int qcom_adreno_smmu_500_reset(struct arm_smmu_device *smmu)
+{
+	int ret;
+
+	ret = arm_mmu500_reset(smmu);
+	if (ret || (!of_machine_is_compatible("oneplus,cape") &&
+		    !of_machine_is_compatible("qcom,cape")))
+		return ret;
+
+	/* MMU-500 errata reset clears CPRE, including before CB0 is attached. */
+	arm_smmu_cb_write(smmu, 0, ARM_SMMU_CB_ACTLR, 0x32b);
+	dev_info_once(smmu->dev, "Cape GPU CB0 ACTLR restored after reset: %#x\n",
+		      arm_smmu_cb_read(smmu, 0, ARM_SMMU_CB_ACTLR));
+
+	return 0;
+}
+
 static const struct arm_smmu_impl qcom_adreno_smmu_500_impl = {
 	.init_context = qcom_adreno_smmu_init_context,
 	.def_domain_type = qcom_smmu_def_domain_type,
-	.reset = arm_mmu500_reset,
+	.reset = qcom_adreno_smmu_500_reset,
 	.alloc_context_bank = qcom_adreno_smmu_alloc_context_bank,
 	.write_sctlr = qcom_adreno_smmu_write_sctlr,
 	.tlb_sync = qcom_smmu_tlb_sync,

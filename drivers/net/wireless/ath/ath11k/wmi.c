@@ -2673,22 +2673,45 @@ int ath11k_wmi_send_wmm_update_cmd_tlv(struct ath11k *ar, u32 vdev_id,
 {
 	struct ath11k_pdev_wmi *wmi = ar->wmi;
 	struct wmi_vdev_set_wmm_params_cmd *cmd;
+	struct wmi_pdev_set_wmm_params_cmd *pdev_cmd;
+	struct wmi_wmm_params *wmm_params;
 	struct wmi_wmm_params *wmm_param;
 	struct wmi_wmm_params_arg *wmi_wmm_arg;
 	struct sk_buff *skb;
+	u32 cmd_id = WMI_VDEV_SET_WMM_PARAMS_CMDID;
+	u32 wmm_tag = WMI_TAG_VDEV_SET_WMM_PARAMS_CMD;
+	bool pdev_wmm = of_machine_is_compatible("oneplus,cape") &&
+		strstr(ar->ab->qmi.target.fw_build_id, "WLAN.HSP.2.0-01667");
+	size_t len = pdev_wmm ? sizeof(*pdev_cmd) : sizeof(*cmd);
 	int ret, ac;
 
-	skb = ath11k_wmi_alloc_skb(wmi->wmi_ab, sizeof(*cmd));
+	if (pdev_wmm && wmm_param_type != WMI_WMM_PARAM_TYPE_LEGACY)
+		return -EOPNOTSUPP;
+
+	skb = ath11k_wmi_alloc_skb(wmi->wmi_ab, len);
 	if (!skb)
 		return -ENOMEM;
 
-	cmd = (struct wmi_vdev_set_wmm_params_cmd *)skb->data;
-	cmd->tlv_header = FIELD_PREP(WMI_TLV_TAG,
-				     WMI_TAG_VDEV_SET_WMM_PARAMS_CMD) |
-			  FIELD_PREP(WMI_TLV_LEN, sizeof(*cmd) - TLV_HDR_SIZE);
-
-	cmd->vdev_id = vdev_id;
-	cmd->wmm_param_type = wmm_param_type;
+	if (pdev_wmm) {
+		/* Cape HSP 2.0 faults in its per-vdev WMM handler. */
+		pdev_cmd = (void *)skb->data;
+		pdev_cmd->tlv_header =
+			FIELD_PREP(WMI_TLV_TAG, WMI_TAG_PDEV_SET_WMM_PARAMS_CMD) |
+			FIELD_PREP(WMI_TLV_LEN, 2 * sizeof(u32));
+		pdev_cmd->pdev_id = 0;
+		pdev_cmd->dg_type = 0;
+		wmm_params = pdev_cmd->wmm_params;
+		cmd_id = WMI_PDEV_SET_WMM_PARAMS_CMDID;
+		wmm_tag = WMI_TAG_WMM_PARAMS;
+	} else {
+		cmd = (void *)skb->data;
+		cmd->tlv_header = FIELD_PREP(WMI_TLV_TAG,
+					   WMI_TAG_VDEV_SET_WMM_PARAMS_CMD) |
+				  FIELD_PREP(WMI_TLV_LEN, len - TLV_HDR_SIZE);
+		cmd->vdev_id = vdev_id;
+		cmd->wmm_param_type = wmm_param_type;
+		wmm_params = cmd->wmm_params;
+	}
 
 	for (ac = 0; ac < WME_NUM_AC; ac++) {
 		switch (ac) {
@@ -2706,10 +2729,9 @@ int ath11k_wmi_send_wmm_update_cmd_tlv(struct ath11k *ar, u32 vdev_id,
 			break;
 		}
 
-		wmm_param = (struct wmi_wmm_params *)&cmd->wmm_params[ac];
+		wmm_param = &wmm_params[ac];
 		wmm_param->tlv_header =
-				FIELD_PREP(WMI_TLV_TAG,
-					   WMI_TAG_VDEV_SET_WMM_PARAMS_CMD) |
+				FIELD_PREP(WMI_TLV_TAG, wmm_tag) |
 				FIELD_PREP(WMI_TLV_LEN,
 					   sizeof(*wmm_param) - TLV_HDR_SIZE);
 
@@ -2726,11 +2748,10 @@ int ath11k_wmi_send_wmm_update_cmd_tlv(struct ath11k *ar, u32 vdev_id,
 			   wmm_param->cwmax, wmm_param->txoplimit,
 			   wmm_param->acm, wmm_param->no_ack);
 	}
-	ret = ath11k_wmi_cmd_send(wmi, skb,
-				  WMI_VDEV_SET_WMM_PARAMS_CMDID);
+	ret = ath11k_wmi_cmd_send(wmi, skb, cmd_id);
 	if (ret) {
 		ath11k_warn(ar->ab,
-			    "failed to send WMI_VDEV_SET_WMM_PARAMS_CMDID");
+			    "failed to send WMM command %u: %d\n", cmd_id, ret);
 		dev_kfree_skb(skb);
 	}
 

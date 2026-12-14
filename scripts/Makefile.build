@@ -29,6 +29,7 @@ ccflags-y  :=
 rustflags-y :=
 cppflags-y :=
 ldflags-y  :=
+KBUILD_LDS_MODULE_ATTACH :=
 
 subdir-asflags-y :=
 subdir-ccflags-y :=
@@ -296,10 +297,9 @@ $(obj)/%.o: $(obj)/%.c $(recordmcount_source) FORCE
 cmd_mod = printf '%s\n' $(call real-search, $*.o, .o, -objs -y -m) | \
 	$(AWK) '!x[$$0]++ { print("$(obj)/"$$0) }' > $@
 
-KBUILD_LDS_MODULE_ATTACH :=
-_oplus_src_abs = $(if $(filter /%,$(src)),$(src),$(srctree)/$(src))
+mod_lds_source = $(src)/$(firstword $(KBUILD_LDS_MODULE_ATTACH))
 quiet_cmd_mod_lds = LDS     $(@:.mod=.lds)
-      cmd_mod_lds = $(if $(KBUILD_LDS_MODULE_ATTACH), cat $(_oplus_src_abs)/$(firstword $(KBUILD_LDS_MODULE_ATTACH)) > $(@:.mod=.lds))
+      cmd_mod_lds = $(if $(KBUILD_LDS_MODULE_ATTACH), cmp -s $(mod_lds_source) $(@:.mod=.lds) || cp $(mod_lds_source) $(@:.mod=.lds))
 
 $(obj)/%.mod: FORCE
 	$(call if_changed,mod)

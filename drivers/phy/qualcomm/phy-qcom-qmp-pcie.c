@@ -2050,6 +2050,89 @@ static const struct qmp_phy_init_tbl sdx65_qmp_pcie_pcs_lane1_tbl[] = {
 	QMP_PHY_INIT_CFG(QPHY_V5_20_PCS_LANE1_INSIG_MX_CTRL2, 0x00),
 };
 
+/* Cape's external 19.2 MHz reference uses the board's validated PHY tuning. */
+static const struct qmp_phy_init_tbl sm8475_cape_pcie_tbl[] = {
+	QMP_PHY_INIT_CFG(0x00c0, 0x01),
+	QMP_PHY_INIT_CFG(0x00cc, 0x31),
+	QMP_PHY_INIT_CFG(0x00d0, 0x01),
+	QMP_PHY_INIT_CFG(0x0060, 0xff),
+	QMP_PHY_INIT_CFG(0x0064, 0x06),
+	QMP_PHY_INIT_CFG(0x0000, 0x4c),
+	QMP_PHY_INIT_CFG(0x0004, 0x06),
+	QMP_PHY_INIT_CFG(0x00e0, 0x90),
+	QMP_PHY_INIT_CFG(0x00e4, 0x82),
+	QMP_PHY_INIT_CFG(0x00f4, 0x07),
+	QMP_PHY_INIT_CFG(0x0070, 0x02),
+	QMP_PHY_INIT_CFG(0x0010, 0x02),
+	QMP_PHY_INIT_CFG(0x0074, 0x16),
+	QMP_PHY_INIT_CFG(0x0014, 0x16),
+	QMP_PHY_INIT_CFG(0x0078, 0x36),
+	QMP_PHY_INIT_CFG(0x0018, 0x36),
+	QMP_PHY_INIT_CFG(0x0110, 0x08),
+	QMP_PHY_INIT_CFG(0x00bc, 0x0e),
+	QMP_PHY_INIT_CFG(0x0120, 0x42),
+	QMP_PHY_INIT_CFG(0x0080, 0x0a),
+	QMP_PHY_INIT_CFG(0x0084, 0x1a),
+	QMP_PHY_INIT_CFG(0x0020, 0x14),
+	QMP_PHY_INIT_CFG(0x0024, 0x34),
+	QMP_PHY_INIT_CFG(0x0088, 0x82),
+	QMP_PHY_INIT_CFG(0x0028, 0x68),
+	QMP_PHY_INIT_CFG(0x0090, 0xab),
+	QMP_PHY_INIT_CFG(0x0094, 0xea),
+	QMP_PHY_INIT_CFG(0x0098, 0x02),
+	QMP_PHY_INIT_CFG(0x0030, 0xab),
+	QMP_PHY_INIT_CFG(0x0034, 0xaa),
+	QMP_PHY_INIT_CFG(0x0038, 0x02),
+	QMP_PHY_INIT_CFG(0x0140, 0x14),
+	QMP_PHY_INIT_CFG(0x0164, 0x34),
+	QMP_PHY_INIT_CFG(0x003c, 0x01),
+	QMP_PHY_INIT_CFG(0x001c, 0x04),
+	QMP_PHY_INIT_CFG(0x0174, 0x16),
+	QMP_PHY_INIT_CFG(0x01bc, 0x0f),
+	QMP_PHY_INIT_CFG(0x0170, 0xa0),
+	QMP_PHY_INIT_CFG(0x11a4, 0x38),
+	QMP_PHY_INIT_CFG(0x10dc, 0x11),
+	QMP_PHY_INIT_CFG(0x1160, 0xbf),
+	QMP_PHY_INIT_CFG(0x1164, 0xbf),
+	QMP_PHY_INIT_CFG(0x1168, 0xb7),
+	QMP_PHY_INIT_CFG(0x116c, 0xea),
+	QMP_PHY_INIT_CFG(0x115c, 0x3f),
+	QMP_PHY_INIT_CFG(0x1174, 0x5c),
+	QMP_PHY_INIT_CFG(0x1178, 0x9c),
+	QMP_PHY_INIT_CFG(0x117c, 0x1a),
+	QMP_PHY_INIT_CFG(0x1180, 0x89),
+	QMP_PHY_INIT_CFG(0x1170, 0xdc),
+	QMP_PHY_INIT_CFG(0x1188, 0x94),
+	QMP_PHY_INIT_CFG(0x118c, 0x5b),
+	QMP_PHY_INIT_CFG(0x1190, 0x1a),
+	QMP_PHY_INIT_CFG(0x1194, 0x89),
+	QMP_PHY_INIT_CFG(0x10cc, 0xf0),
+	QMP_PHY_INIT_CFG(0x1008, 0x09),
+	QMP_PHY_INIT_CFG(0x1014, 0x05),
+	QMP_PHY_INIT_CFG(0x104c, 0x08),
+	QMP_PHY_INIT_CFG(0x1050, 0x08),
+	QMP_PHY_INIT_CFG(0x10d8, 0x0f),
+	QMP_PHY_INIT_CFG(0x1118, 0x1c),
+	QMP_PHY_INIT_CFG(0x10f8, 0x07),
+	QMP_PHY_INIT_CFG(0x11f8, 0x08),
+	QMP_PHY_INIT_CFG(0x0e84, 0x15),
+	QMP_PHY_INIT_CFG(0x0e90, 0x3f),
+	QMP_PHY_INIT_CFG(0x0ee4, 0x02),
+	QMP_PHY_INIT_CFG(0x0e40, 0x06),
+	QMP_PHY_INIT_CFG(0x0e3c, 0x18),
+	QMP_PHY_INIT_CFG(0x02dc, 0x05),
+	QMP_PHY_INIT_CFG(0x0388, 0x77),
+	QMP_PHY_INIT_CFG(0x0398, 0x0b),
+	QMP_PHY_INIT_CFG(0x03e0, 0x0f),
+	QMP_PHY_INIT_CFG(0x060c, 0x1d),
+	QMP_PHY_INIT_CFG(0x0614, 0x07),
+	QMP_PHY_INIT_CFG(0x0620, 0xc1),
+	QMP_PHY_INIT_CFG(0x0694, 0x00),
+	QMP_PHY_INIT_CFG(0x03d0, 0x8c),
+	QMP_PHY_INIT_CFG(0x1424, 0x01),
+	QMP_PHY_INIT_CFG(0x1428, 0x01),
+};
+
 static const struct qmp_phy_init_tbl sm8450_qmp_gen3_pcie_serdes_tbl[] = {
 	QMP_PHY_INIT_CFG(QSERDES_V5_COM_SYSCLK_EN_SEL, 0x08),
 	QMP_PHY_INIT_CFG(QSERDES_V5_COM_CLK_SELECT, 0x34),
@@ -4016,6 +4099,22 @@ static const struct qmp_phy_cfg sdx65_qmp_pciephy_cfg = {
 	.phy_status             = PHYSTATUS_4_20,
 };
 
+static const struct qmp_phy_cfg sm8475_cape_pciephy_cfg = {
+	.lanes = 1,
+	.offsets = &qmp_pcie_offsets_v5,
+	.tbls = {
+		.serdes = sm8475_cape_pcie_tbl,
+		.serdes_num = ARRAY_SIZE(sm8475_cape_pcie_tbl),
+	},
+	.reset_list = sdm845_pciephy_reset_l,
+	.num_resets = ARRAY_SIZE(sdm845_pciephy_reset_l),
+	.vreg_list = qmp_phy_vreg_l,
+	.num_vregs = ARRAY_SIZE(qmp_phy_vreg_l),
+	.regs = pciephy_v5_regs_layout,
+	.pwrdn_ctrl = SW_PWRDN | REFCLK_DRV_DSBL,
+	.phy_status = PHYSTATUS,
+};
+
 static const struct qmp_phy_cfg sm8450_qmp_gen3x1_pciephy_cfg = {
 	.lanes			= 1,
 
@@ -5109,6 +5208,13 @@ static int qmp_pcie_probe(struct platform_device *pdev)
 	if (!qmp->cfg)
 		return -EINVAL;
 
+	if (qmp->cfg == &sm8450_qmp_gen3x1_pciephy_cfg &&
+	    of_machine_is_compatible("oneplus,cape"))
+		qmp->cfg = &sm8475_cape_pciephy_cfg;
+
+	if (qmp->cfg == &sm8475_cape_pciephy_cfg)
+		dev_info(dev, "Using Cape external-reference PHY sequence\n");
+
 	WARN_ON_ONCE(!qmp->cfg->pwrdn_ctrl);
 	WARN_ON_ONCE(!qmp->cfg->phy_status);
 
@@ -5240,6 +5346,9 @@ static const struct of_device_id qmp_pcie_of_match_table[] = {
 	}, {
 		.compatible = "qcom,sm8350-qmp-gen3x2-pcie-phy",
 		.data = &sm8350_qmp_gen3x2_pciephy_cfg,
+	}, {
+		.compatible = "oneplus,cape-pcie-phy",
+		.data = &sm8475_cape_pciephy_cfg,
 	}, {
 		.compatible = "qcom,sm8450-qmp-gen3x1-pcie-phy",
 		.data = &sm8450_qmp_gen3x1_pciephy_cfg,

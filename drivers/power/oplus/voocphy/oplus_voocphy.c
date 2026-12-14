@@ -4260,6 +4260,7 @@ void oplus_voocphy_handle_voocphy_status(struct work_struct *work)
 		chip->last_fast_chg_type = chip->fast_chg_type;
 		chip->fastchg_start = true;/*lkl need to avoid guage data*/
 		oplus_chg_wake_update_work();
+		oplus_vooc_battery_update();
 		voocphy_info("fastchg start: [%d], adapter version: [0x%0x]\n",
 		             chip->fastchg_start, chip->fast_chg_type);
 		oplus_chg_track_set_fastchg_break_code(
@@ -4280,9 +4281,15 @@ void oplus_voocphy_handle_voocphy_status(struct work_struct *work)
 		if (g_charger_chip != NULL && g_charger_chip->support_integrated_pmic)
 			oplus_chg_set_input_current_limit(g_charger_chip);
 		oplus_chg_wake_update_work();
+		oplus_vooc_battery_update();
 	} else if ((intval & 0xFF) == FAST_NOTIFY_ONGOING) {
+		bool was_ing = chip->fastchg_ing;
 		chip->fastchg_ing = true;
 		voocphy_info("voocphy fastchg_ing: [%d]\n", chip->fastchg_ing);
+		if (!was_ing) {
+			oplus_chg_wake_update_work();
+			oplus_vooc_battery_update();
+		}
 		if (chip->fast_chg_type == FASTCHG_CHARGER_TYPE_UNKOWN) {
 			chip->fastchg_to_warm = false;
 			chip->fastchg_dummy_start = false;

@@ -52,6 +52,7 @@
 #include <linux/spinlock.h>
 #include <linux/seq_file.h>
 #include <linux/vmalloc.h>
+#include <linux/moduleparam.h>
 
 #define FB_PHYS		0xb8000000UL
 #define FB_WIDTH	1080u
@@ -69,6 +70,9 @@ static unsigned int op66_cols, op66_rows;
 static unsigned int op66_cx, op66_cy;
 static u32 *op66_line;			/* optional compose buffer */
 static bool op66_esc;
+static bool op66_enabled;
+module_param_named(enabled, op66_enabled, bool, 0400);
+MODULE_PARM_DESC(enabled, "Enable the diagnostic splash framebuffer console");
 
 /* ---- kernel log ring for /proc/op66log (readable over adb, no root) ---- */
 #define OP66_RING_SIZE (1u << 20)
@@ -178,6 +182,9 @@ static void op66_dump_workfn(struct work_struct *w)
 
 static int __init op66_logdump_init(void)
 {
+	if (!op66_enabled)
+		return 0;
+
 	INIT_DELAYED_WORK(&op66_dump_work, op66_dump_workfn);
 	schedule_delayed_work(&op66_dump_work, msecs_to_jiffies(10000));
 	return 0;
@@ -432,6 +439,10 @@ void __init op66_probe_initramfs(void)
 
 static int __init op66_fbprintk_init(void)
 {
+	/* Leave the bootloader framebuffer intact until Android starts KMS. */
+	if (!op66_enabled)
+		return 0;
+
 	op66_font = find_font("VGA8x16");
 	if (!op66_font)
 		op66_font = find_font("VGA8x8");

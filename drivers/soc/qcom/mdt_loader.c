@@ -294,7 +294,9 @@ int qcom_mdt_pas_init(struct device *dev, const struct firmware *fw,
 		ret = qcom_scm_pas_mem_setup(pas_id, mem_phys, max_addr - min_addr);
 		if (ret) {
 			/* Unable to set up relocation */
-			dev_err(dev, "error %d setting up firmware %s\n", ret, fw_name);
+			dev_err(dev, "error %d setting up %s PAS %d at %pa (ELF span %pa..%pa)\n",
+				ret, fw_name, pas_id, &mem_phys, &min_addr, &max_addr);
+			qcom_scm_pas_shutdown(pas_id);
 			goto out;
 		}
 	}
@@ -394,7 +396,10 @@ static int __qcom_mdt_load(struct device *dev, const struct firmware *fw,
 
 		offset = phdr->p_paddr - mem_reloc;
 		if (offset < 0 || offset + phdr->p_memsz > mem_size) {
-			dev_err(dev, "segment outside memory range\n");
+			dev_err(dev,
+				"%s segment %d outside memory range: address=%#x size=%#x offset=%#zx region=%pa+%#zx\n",
+				fw_name, i, phdr->p_paddr, phdr->p_memsz,
+				(size_t)offset, &mem_phys, mem_size);
 			ret = -EINVAL;
 			break;
 		}

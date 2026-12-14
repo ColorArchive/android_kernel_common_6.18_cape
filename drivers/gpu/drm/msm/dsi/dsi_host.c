@@ -33,6 +33,7 @@
 #include "phy/dsi_phy.h"
 
 #define DSI_RESET_TOGGLE_DELAY_MS 20
+#define RM692E5_DPHY_LANE_RATE 1100000000UL
 
 static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc_config *dsc);
 
@@ -172,6 +173,7 @@ struct msm_dsi_host {
 	unsigned int lanes;
 	enum mipi_dsi_pixel_format format;
 	unsigned long mode_flags;
+	bool rm692e5_fixed_link;
 
 	/* lane data parsed via DT */
 	int dlane_swap;
@@ -635,14 +637,25 @@ static unsigned long dsi_get_pclk_rate(const struct drm_display_mode *mode,
 	return pclk_rate;
 }
 
+static bool dsi_use_fixed_rm692e5_rate(const struct msm_dsi_host *msm_host,
+				    bool is_bonded_dsi)
+{
+	return msm_host->rm692e5_fixed_link && !is_bonded_dsi && !msm_host->cphy_mode;
+}
+
 unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_dsi,
 				    const struct drm_display_mode *mode)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	u8 lanes = msm_host->lanes;
 	u32 bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
-	unsigned long pclk_rate = dsi_get_pclk_rate(mode, msm_host->dsc, is_bonded_dsi);
-	unsigned long pclk_bpp;
+	unsigned long pclk_rate;
+
+	/* Cape's stock command modes use the same D-PHY rate at all refresh rates. */
+	if (dsi_use_fixed_rm692e5_rate(msm_host, is_bonded_dsi))
+		return RM692E5_DPHY_LANE_RATE / 8;
+
+	pclk_rate = dsi_get_pclk_rate(mode, msm_host->dsc, is_bonded_dsi);
 
 	if (lanes == 0) {
 		pr_err("%s: forcing mdss_dsi lanes to 1\n", __func__);
@@ -651,18 +664,25 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 
 	/* CPHY "byte_clk" is in units of 16 bits */
 	if (msm_host->cphy_mode)
-		pclk_bpp = mult_frac(pclk_rate, bpp, 16 * lanes);
-	else
-		pclk_bpp = mult_frac(pclk_rate, bpp, 8 * lanes);
+		return mult_frac(pclk_rate, bpp, 16 * lanes);
 
-	return pclk_bpp;
+	return mult_frac(pclk_rate, bpp, 8 * lanes);
 }
 
 static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 {
-	msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host->mode, msm_host->dsc, is_bonded_dsi);
 	msm_host->byte_clk_rate = dsi_byte_clk_get_rate(&msm_host->base, is_bonded_dsi,
 							msm_host->mode);
+	if (dsi_use_fixed_rm692e5_rate(msm_host, is_bonded_dsi)) {
+		u32 bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
+
+		/* Use the existing RGB888 host packing for the pixel-to-byte ratio. */
+		msm_host->pixel_clk_rate = DIV_ROUND_UP(RM692E5_DPHY_LANE_RATE *
+						       msm_host->lanes, bpp);
+	} else {
+		msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host->mode, msm_host->dsc,
+								  is_bonded_dsi);
+	}
 
 	DBG("pclk=%lu, bclk=%lu", msm_host->pixel_clk_rate,
 				msm_host->byte_clk_rate);
@@ -1558,7 +1578,10 @@ static void dsi_err_worker(struct work_struct *work)
 		container_of(work, struct msm_dsi_host, err_work);
 	u32 status = msm_host->err_work_state;
 
-	pr_err_ratelimited("%s: status=%x\n", __func__, status);
+	dev_err_ratelimited(&msm_host->pdev->dev,
+			    "DSI error status=%#x mdp_underflow=%d pll_unlocked=%d\n",
+			    status, !!(status & DSI_ERR_STATE_MDP_FIFO_UNDERFLOW),
+			    !!(status & DSI_ERR_STATE_PLL_UNLOCKED));
 	if (status & DSI_ERR_STATE_MDP_FIFO_UNDERFLOW)
 		dsi_sw_reset(msm_host);
 
@@ -1708,8 +1731,12 @@ static int dsi_host_attach(struct mipi_dsi_host *host,
 	msm_host->lanes = dsi->lanes;
 	msm_host->format = dsi->format;
 	msm_host->mode_flags = dsi->mode_flags;
-	if (dsi->dsc)
-		msm_host->dsc = dsi->dsc;
+	msm_host->dsc = dsi->dsc;
+	msm_host->rm692e5_fixed_link = dsi->dsc && dsi->lanes == 4 &&
+				     dsi->format == MIPI_DSI_FMT_RGB888 &&
+				     !(dsi->mode_flags & MIPI_DSI_MODE_VIDEO) &&
+				     of_device_is_compatible(dsi->dev.of_node,
+							     "oneplus,rm692e5-boe-1080x2412");
 
 	ret = dsi_dev_attach(msm_host->pdev);
 	if (ret)
@@ -2494,6 +2521,13 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 	dsi_timing_setup(msm_host, is_bonded_dsi);
 	dsi_sw_reset(msm_host);
 	dsi_ctrl_enable(msm_host, phy_shared_timings, phy);
+
+	if (dsi_use_fixed_rm692e5_rate(msm_host, is_bonded_dsi))
+		dev_info(&msm_host->pdev->dev,
+			 "RM692E5 %u Hz: byte clock %lu (requested %lu), pixel clock %lu (requested %lu)\n",
+			 drm_mode_vrefresh(msm_host->mode), clk_get_rate(msm_host->byte_clk),
+			 msm_host->byte_clk_rate, clk_get_rate(msm_host->pixel_clk),
+			 msm_host->pixel_clk_rate);
 
 	msm_host->power_on = true;
 	mutex_unlock(&msm_host->dev_mutex);

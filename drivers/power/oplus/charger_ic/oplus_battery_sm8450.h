@@ -299,6 +299,8 @@ enum wireless_property_id {
 };
 
 enum {
+	/* PMIC firmware uses the original USB type ABI, predating SPR AVS. */
+	QTI_POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID = 9,
 	QTI_POWER_SUPPLY_USB_TYPE_HVDCP = 0x80,
 	QTI_POWER_SUPPLY_USB_TYPE_HVDCP_3,
 	QTI_POWER_SUPPLY_USB_TYPE_HVDCP_3P5,
@@ -577,6 +579,8 @@ struct battery_chg_dev {
 	struct oem_read_buffer_resp_msg  bcc_read_buffer_dump;
 	int otg_scheme;
 	bool pmic_is_pm7250b;
+	bool ntc_adc_microvolt;
+	bool probe_complete;
 	bool common_charge_icl_support;
 	int ffc_full_delta_iterm_ma;
 	int ffc_full_delta_iterm_ma_low;

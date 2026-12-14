@@ -694,6 +694,38 @@ disable_clk:
 
 	return ret ? : res.result[0];
 }
+
+int qcom_scm_get_sec_dump_state(u32 *dump_state)
+{
+	struct qcom_scm_desc desc = {
+		.svc = 0x03,
+		.cmd = 0x10,
+		.owner = ARM_SMCCC_OWNER_SIP,
+	};
+	struct qcom_scm_res res;
+	int ret;
+
+	ret = qcom_scm_call(__scm ? __scm->dev : NULL, &desc, &res);
+	if (dump_state)
+		*dump_state = res.result[0];
+	return ret;
+}
+EXPORT_SYMBOL(qcom_scm_get_sec_dump_state);
+
+int qcom_scm_mem_protect_region_id(phys_addr_t paddr, size_t size)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_MP,
+		.cmd = 0x10,
+		.arginfo = QCOM_SCM_ARGS(2),
+		.args[0] = paddr,
+		.args[1] = size,
+		.owner = ARM_SMCCC_OWNER_SIP,
+	};
+
+	return qcom_scm_call(__scm->dev, &desc, NULL);
+}
+EXPORT_SYMBOL(qcom_scm_mem_protect_region_id);
 EXPORT_SYMBOL_GPL(qcom_scm_pas_mem_setup);
 
 /**
@@ -2646,6 +2678,15 @@ int qcom_scm_kgsl_set_smmu_aperture(unsigned int num_context_bank);
 int qcom_scm_kgsl_set_smmu_lpac_aperture(unsigned int num_context_bank);
 int qcom_scm_kgsl_init_regs(u32 gpu_req);
 int qcom_scm_kgsl_dcvs_tuning(u32 mingap, u32 penalty, u32 numbusy);
+bool qcom_scm_dcvs_core_available(void);
+bool qcom_scm_dcvs_ca_available(void);
+int qcom_scm_dcvs_reset(void);
+int qcom_scm_dcvs_init_v2(phys_addr_t addr, size_t size, int *version);
+int qcom_scm_dcvs_init_ca_v2(phys_addr_t addr, size_t size);
+int qcom_scm_dcvs_update(int level, s64 total_time, s64 busy_time);
+int qcom_scm_dcvs_update_v2(int level, s64 total_time, s64 busy_time);
+int qcom_scm_dcvs_update_ca_v2(int level, s64 total_time, s64 busy_time,
+			       int context_count);
 int qcom_scm_io_reset(void);
 int qcom_scm_pas_shutdown_retry(u32 peripheral);
 
@@ -2656,6 +2697,13 @@ int qcom_scm_pas_shutdown_retry(u32 peripheral);
 #define KGSL_SCM_CP_APERTURE_REG        0x0
 #define KGSL_SCM_CP_LPAC_APERTURE_REG   0x1
 #define KGSL_SCM_SVC_DCVS               0x0D
+#define KGSL_SCM_DCVS_RESET             0x07
+#define KGSL_SCM_DCVS_UPDATE            0x08
+#define KGSL_SCM_DCVS_INIT              0x09
+#define KGSL_SCM_DCVS_UPDATE_V2         0x0a
+#define KGSL_SCM_DCVS_INIT_V2           0x0b
+#define KGSL_SCM_DCVS_INIT_CA_V2        0x0c
+#define KGSL_SCM_DCVS_UPDATE_CA_V2      0x0d
 #define KGSL_SCM_DCVS_TUNING            0x0e
 #define KGSL_SCM_SVC_GPU                0x28
 #define KGSL_SCM_SVC_GPU_INIT_REGS      0x1
@@ -2729,6 +2777,157 @@ int qcom_scm_kgsl_dcvs_tuning(u32 mingap, u32 penalty, u32 numbusy)
 	return qcom_scm_call(__scm->dev, &desc, NULL);
 }
 EXPORT_SYMBOL_GPL(qcom_scm_kgsl_dcvs_tuning);
+
+bool qcom_scm_dcvs_core_available(void)
+{
+	if (!__scm)
+		return false;
+
+	return __qcom_scm_is_call_available(__scm->dev, KGSL_SCM_SVC_DCVS,
+					    KGSL_SCM_DCVS_INIT) &&
+	       __qcom_scm_is_call_available(__scm->dev, KGSL_SCM_SVC_DCVS,
+					    KGSL_SCM_DCVS_UPDATE) &&
+	       __qcom_scm_is_call_available(__scm->dev, KGSL_SCM_SVC_DCVS,
+					    KGSL_SCM_DCVS_RESET);
+}
+EXPORT_SYMBOL(qcom_scm_dcvs_core_available);
+
+bool qcom_scm_dcvs_ca_available(void)
+{
+	if (!__scm)
+		return false;
+
+	return __qcom_scm_is_call_available(__scm->dev, KGSL_SCM_SVC_DCVS,
+					    KGSL_SCM_DCVS_INIT_CA_V2) &&
+	       __qcom_scm_is_call_available(__scm->dev, KGSL_SCM_SVC_DCVS,
+					    KGSL_SCM_DCVS_UPDATE_CA_V2);
+}
+EXPORT_SYMBOL(qcom_scm_dcvs_ca_available);
+
+int qcom_scm_dcvs_reset(void)
+{
+	struct qcom_scm_desc desc = {
+		.svc = KGSL_SCM_SVC_DCVS,
+		.cmd = KGSL_SCM_DCVS_RESET,
+		.owner = ARM_SMCCC_OWNER_SIP,
+	};
+
+	if (!__scm)
+		return -EPROBE_DEFER;
+
+	return qcom_scm_call(__scm->dev, &desc, NULL);
+}
+EXPORT_SYMBOL(qcom_scm_dcvs_reset);
+
+int qcom_scm_dcvs_init_v2(phys_addr_t addr, size_t size, int *version)
+{
+	struct qcom_scm_desc desc = {
+		.svc = KGSL_SCM_SVC_DCVS,
+		.cmd = KGSL_SCM_DCVS_INIT_V2,
+		.owner = ARM_SMCCC_OWNER_SIP,
+		.args[0] = addr,
+		.args[1] = size,
+		.arginfo = QCOM_SCM_ARGS(2, QCOM_SCM_RW, QCOM_SCM_VAL),
+	};
+	struct qcom_scm_res res;
+	int ret;
+
+	if (!__scm)
+		return -EPROBE_DEFER;
+
+	ret = qcom_scm_call(__scm->dev, &desc, &res);
+	if (ret >= 0)
+		*version = res.result[0];
+
+	return ret;
+}
+EXPORT_SYMBOL(qcom_scm_dcvs_init_v2);
+
+int qcom_scm_dcvs_init_ca_v2(phys_addr_t addr, size_t size)
+{
+	struct qcom_scm_desc desc = {
+		.svc = KGSL_SCM_SVC_DCVS,
+		.cmd = KGSL_SCM_DCVS_INIT_CA_V2,
+		.owner = ARM_SMCCC_OWNER_SIP,
+		.args[0] = addr,
+		.args[1] = size,
+		.arginfo = QCOM_SCM_ARGS(2, QCOM_SCM_RW, QCOM_SCM_VAL),
+	};
+
+	if (!__scm)
+		return -EPROBE_DEFER;
+
+	return qcom_scm_call(__scm->dev, &desc, NULL);
+}
+EXPORT_SYMBOL(qcom_scm_dcvs_init_ca_v2);
+
+int qcom_scm_dcvs_update(int level, s64 total_time, s64 busy_time)
+{
+	struct qcom_scm_desc desc = {
+		.svc = KGSL_SCM_SVC_DCVS,
+		.cmd = KGSL_SCM_DCVS_UPDATE,
+		.owner = ARM_SMCCC_OWNER_SIP,
+		.args[0] = level,
+		.args[1] = total_time,
+		.args[2] = busy_time,
+		.arginfo = QCOM_SCM_ARGS(3),
+	};
+	struct qcom_scm_res res;
+	int ret;
+
+	if (!__scm)
+		return -EPROBE_DEFER;
+
+	ret = qcom_scm_call_atomic(__scm->dev, &desc, &res);
+	return ret ? : res.result[0];
+}
+EXPORT_SYMBOL(qcom_scm_dcvs_update);
+
+int qcom_scm_dcvs_update_v2(int level, s64 total_time, s64 busy_time)
+{
+	struct qcom_scm_desc desc = {
+		.svc = KGSL_SCM_SVC_DCVS,
+		.cmd = KGSL_SCM_DCVS_UPDATE_V2,
+		.owner = ARM_SMCCC_OWNER_SIP,
+		.args[0] = level,
+		.args[1] = total_time,
+		.args[2] = busy_time,
+		.arginfo = QCOM_SCM_ARGS(3),
+	};
+	struct qcom_scm_res res;
+	int ret;
+
+	if (!__scm)
+		return -EPROBE_DEFER;
+
+	ret = qcom_scm_call(__scm->dev, &desc, &res);
+	return ret ? : res.result[0];
+}
+EXPORT_SYMBOL(qcom_scm_dcvs_update_v2);
+
+int qcom_scm_dcvs_update_ca_v2(int level, s64 total_time, s64 busy_time,
+			       int context_count)
+{
+	struct qcom_scm_desc desc = {
+		.svc = KGSL_SCM_SVC_DCVS,
+		.cmd = KGSL_SCM_DCVS_UPDATE_CA_V2,
+		.owner = ARM_SMCCC_OWNER_SIP,
+		.args[0] = level,
+		.args[1] = total_time,
+		.args[2] = busy_time,
+		.args[3] = context_count,
+		.arginfo = QCOM_SCM_ARGS(4),
+	};
+	struct qcom_scm_res res;
+	int ret;
+
+	if (!__scm)
+		return -EPROBE_DEFER;
+
+	ret = qcom_scm_call(__scm->dev, &desc, &res);
+	return ret ? : res.result[0];
+}
+EXPORT_SYMBOL(qcom_scm_dcvs_update_ca_v2);
 
 int qcom_scm_io_reset(void)
 {

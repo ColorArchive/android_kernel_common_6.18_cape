@@ -9,13 +9,32 @@
  *   fragment@74          -> qupv3_se1_i2c (i2c1) sc8571 charge pump @0x65/@0x67
  *
  * The v1 framework is selected: no "oplus,chg_framework_v2" property is present.
- * GPIO/pinctrl properties are intentionally omitted until the pinctrl nodes are
- * ported to the 6.18 tree (they only gate optional features).
+ * NTC inputs and PMIC analog GPIO states follow the 21841 board wiring.
  */
+
+#include <dt-bindings/iio/qcom,spmi-adc7-pm8350.h>
 
 / {
 	battery_charger: battery-charger {
 		compatible = "qcom,battery-charger";
+		oplus,ntc-adc-microvolt;
+		oplus,ic_type = <0>; /* OPLUS_CHG_IC_BUCK */
+		oplus,ic_index = <0>;
+		io-channels = <&pmk8350_vadc PM8350_ADC7_GPIO1_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_GPIO2_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_GPIO4_100K_PU(1)>;
+		io-channel-names = "usb_temp_adc", "usb_supplementary_temp_adc",
+				   "subboard_temp_adc";
+		qcom,dischg-gpio = <&pm8350c_gpios 9 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default", "dischg_enable", "dischg_disable",
+				"usbtemp_l_gpio_default", "usbtemp_r_gpio_default",
+				"subboard_temp_gpio_default";
+		pinctrl-0 = <&cape_charger_ntc>;
+		pinctrl-1 = <&cape_dischg_enable>;
+		pinctrl-2 = <&cape_dischg_disable>;
+		pinctrl-3 = <&cape_charger_ntc>;
+		pinctrl-4 = <&cape_charger_ntc>;
+		pinctrl-5 = <&cape_charger_ntc>;
 
 
 			oplus,chg_ops = "plat-pmic";
@@ -300,61 +319,372 @@
 			};
 
 			pps_charge_oplus_strategy {
-
-				strategy_soc_range_min {
-					strategy_temp_little_cold = <0x2af8 0x1054 0x44c 0x00 0x00 0x2af8 0x1144 0x2ee 0x00 0x00 0x2af8 0x116c 0x1f4 0x01 0x00>;
-					strategy_temp_cool = <0x2af8 0x1054 0x546 0x00 0x00 0x2af8 0x1144 0x44c 0x00 0x00 0x2af8 0x1144 0x384 0x00 0x00 0x2af8 0x1144 0x2bc 0x00 0x00 0x2af8 0x116c 0x1f4 0x01 0x00>;
-		/* dropped long blob: strategy_temp_little_cool */
-		/* dropped long blob: strategy_temp_normal_low */
-		/* dropped long blob: strategy_temp_normal_high */
-					strategy_temp_warm = <0x2af8 0x1022 0x258 0x01 0x00>;
-				};
-
-				strategy_soc_range_low {
-					strategy_temp_little_cold = <0x2af8 0x1054 0x44c 0x00 0x00 0x2af8 0x1144 0x2ee 0x00 0x00 0x2af8 0x116c 0x1f4 0x01 0x00>;
-					strategy_temp_cool = <0x2af8 0x1054 0x546 0x00 0x00 0x2af8 0x1144 0x44c 0x00 0x00 0x2af8 0x1144 0x384 0x00 0x00 0x2af8 0x1144 0x2bc 0x00 0x00 0x2af8 0x116c 0x1f4 0x01 0x00>;
-		/* dropped long blob: strategy_temp_little_cool */
-		/* dropped long blob: strategy_temp_normal_low */
-		/* dropped long blob: strategy_temp_normal_high */
-					strategy_temp_warm = <0x2af8 0x1022 0x258 0x01 0x00>;
-				};
-
-				strategy_soc_range_mid_low {
-					strategy_temp_little_cold = <0x2af8 0x1054 0x44c 0x00 0x00 0x2af8 0x1144 0x2ee 0x00 0x00 0x2af8 0x116c 0x1f4 0x01 0x00>;
-					strategy_temp_cool = <0x2af8 0x1054 0x546 0x00 0x00 0x2af8 0x1144 0x44c 0x00 0x00 0x2af8 0x1144 0x384 0x00 0x00 0x2af8 0x1144 0x2bc 0x00 0x00 0x2af8 0x116c 0x1f4 0x01 0x00>;
-		/* dropped long blob: strategy_temp_little_cool */
-		/* dropped long blob: strategy_temp_normal_low */
-		/* dropped long blob: strategy_temp_normal_high */
-					strategy_temp_warm = <0x2af8 0x1022 0x258 0x01 0x00>;
-				};
-
-				strategy_soc_range_mid {
-					strategy_temp_little_cold = <0x2af8 0x1144 0x2ee 0x00 0x00 0x2af8 0x116c 0x1f4 0x01 0x00>;
-					strategy_temp_cool = <0x2af8 0x1144 0x3e8 0x00 0x00 0x2af8 0x1144 0x320 0x00 0x00 0x2af8 0x1144 0x258 0x00 0x00 0x2af8 0x116c 0x1f4 0x01 0x00>;
-		/* dropped long blob: strategy_temp_little_cool */
-		/* dropped long blob: strategy_temp_normal_low */
-		/* dropped long blob: strategy_temp_normal_high */
-					strategy_temp_warm = <0x2af8 0x1022 0x258 0x01 0x00>;
-				};
-
-				strategy_soc_range_mid_high {
-					strategy_temp_little_cold = <0x2af8 0x1144 0x2ee 0x00 0x00 0x2af8 0x116c 0x1f4 0x01 0x00>;
-					strategy_temp_cool = <0x2af8 0x1144 0x3e8 0x00 0x00 0x2af8 0x1144 0x320 0x00 0x00 0x2af8 0x1144 0x258 0x00 0x00 0x2af8 0x116c 0x1f4 0x01 0x00>;
-					strategy_temp_little_cool = <0x4e20 0x1180 0x60e 0x00 0x00 0x4e20 0x1180 0x5aa 0x00 0x00 0x4e20 0x11a8 0x578 0x00 0x00 0x4e20 0x11a8 0x514 0x00 0x00 0x4e20 0x11a8 0x4b0 0x00 0x00 0x4e20 0x11a8 0x44c 0x00 0x00 0x4e20 0x11a8 0x3e8 0x00 0x00 0x4e20 0x11a8 0x384 0x00 0x00 0x4e20 0x11a8 0x320 0x00 0x00 0x4e20 0x11a8 0x2ee 0x01 0x00>;
-		/* dropped long blob: strategy_temp_normal_low */
-		/* dropped long blob: strategy_temp_normal_high */
-					strategy_temp_warm = <0x2af8 0x1022 0x258 0x01 0x00>;
-				};
-
-				strategy_soc_range_high {
-					strategy_temp_little_cold = <0x2af8 0x116c 0x1f4 0x01 0x00>;
-					strategy_temp_cool = <0x2af8 0x116c 0x1f4 0x01 0x00>;
-					strategy_temp_little_cool = <0x2af8 0x11a8 0x4b0 0x00 0x00 0x2af8 0x11a8 0x44c 0x00 0x00 0x2af8 0x11a8 0x3e8 0x00 0x00 0x2af8 0x11a8 0x384 0x00 0x00 0x2af8 0x11a8 0x320 0x00 0x00 0x2af8 0x11a8 0x2ee 0x01 0x00>;
-					strategy_temp_normal_low = <0x4e20 0x11a8 0x5dc 0x00 0x00 0x4e20 0x11a8 0x578 0x00 0x00 0x4e20 0x11a8 0x514 0x00 0x00 0x4e20 0x11a8 0x4b0 0x00 0x00 0x4e20 0x11a8 0x44c 0x00 0x00 0x4e20 0x11a8 0x3e8 0x00 0x00 0x4e20 0x11a8 0x384 0x00 0x00 0x4e20 0x11a8 0x320 0x00 0x00 0x4e20 0x11a8 0x2ee 0x01 0x00>;
-					strategy_temp_normal_high = <0x4e20 0x11a8 0x640 0x00 0x00 0x4e20 0x11a8 0x5dc 0x00 0x00 0x4e20 0x11a8 0x578 0x00 0x00 0x4e20 0x11a8 0x514 0x00 0x00 0x4e20 0x11a8 0x4b0 0x00 0x00 0x4e20 0x11a8 0x44c 0x00 0x00 0x4e20 0x11a8 0x3e8 0x00 0x00 0x4e20 0x11a8 0x3b6 0x01 0x00>;
-					strategy_temp_warm = <0x2af8 0x1022 0x258 0x01 0x00>;
-				};
-			};
+		strategy_soc_range_min {
+			strategy_temp_little_cold =	<11000 4180 1100 0 0
+							 11000 4420 750 0 0
+							 11000 4460 500 1 0>;
+			strategy_temp_cool =		<11000 4180 1350 0 0
+							 11000 4420 1100 0 0
+							 11000 4420 900 0 0
+							 11000 4420 700 0 0
+							 11000 4460 500 1 0>;
+			strategy_temp_little_cool =	<20000 4250 4000 0 0
+							 20000 4480 3000 0 0
+							 20000 4480 2700 0 0
+							 20000 4480 2400 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 750 1 0>;
+			strategy_temp_normal_low =	<20000 4180 7500 0 0
+							 20000 4230 6000 0 0
+							 20000 4280 4000 0 0
+							 20000 4280 3700 0 0
+							 20000 4280 3400 0 0
+							 20000 4480 3300 0 0
+							 20000 4480 3000 0 0
+							 20000 4480 2700 0 0
+							 20000 4480 2400 0 0
+							 20000 4520 2300 0 0
+							 20000 4520 2200 0 0
+							 20000 4520 2100 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 900 0 0
+							 20000 4520 800 0 0
+							 20000 4520 750 1 0>;
+			strategy_temp_normal_high =	<20000 4180 7500 0 0
+							 20000 4230 6000 0 0
+							 20000 4280 4000 0 0
+							 20000 4280 3700 0 0
+							 20000 4280 3400 0 0
+							 20000 4480 3300 0 0
+							 20000 4480 3000 0 0
+							 20000 4480 2700 0 0
+							 20000 4480 2400 0 0
+							 20000 4520 2300 0 0
+							 20000 4520 2200 0 0
+							 20000 4520 2100 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 950 1 0>;
+			strategy_temp_warm =		<11000 4130 600 1 0>;
+		};
+		strategy_soc_range_low {
+			strategy_temp_little_cold =	<11000 4180 1100 0 0
+							 11000 4420 750 0 0
+							 11000 4460 500 1 0>;
+			strategy_temp_cool =		<11000 4180 1350 0 0
+							 11000 4420 1100 0 0
+							 11000 4420 900 0 0
+							 11000 4420 700 0 0
+							 11000 4460 500 1 0>;
+			strategy_temp_little_cool =	<20000 4250 4000 0 0
+							 20000 4480 3000 0 0
+							 20000 4480 2700 0 0
+							 20000 4480 2400 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 750 1 0>;
+			strategy_temp_normal_low =	<20000 4230 6000 0 0
+							 20000 4280 4000 0 0
+							 20000 4280 3700 0 0
+							 20000 4280 3400 0 0
+							 20000 4480 3300 0 0
+							 20000 4480 3000 0 0
+							 20000 4480 2700 0 0
+							 20000 4480 2400 0 0
+							 20000 4520 2300 0 0
+							 20000 4520 2200 0 0
+							 20000 4520 2100 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 900 0 0
+							 20000 4520 800 0 0
+							 20000 4520 750 1 0>;
+			strategy_temp_normal_high =	<20000 4230 6000 0 0
+							 20000 4280 4000 0 0
+							 20000 4280 3700 0 0
+							 20000 4280 3400 0 0
+							 20000 4480 3300 0 0
+							 20000 4480 3000 0 0
+							 20000 4480 2700 0 0
+							 20000 4480 2400 0 0
+							 20000 4520 2300 0 0
+							 20000 4520 2200 0 0
+							 20000 4520 2100 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 950 1 0>;
+			strategy_temp_warm =		<11000 4130 600 1 0>;
+		};
+		strategy_soc_range_mid_low {
+			strategy_temp_little_cold =	<11000 4180 1100 0 0
+							 11000 4420 750 0 0
+							 11000 4460 500 1 0>;
+			strategy_temp_cool =		<11000 4180 1350 0 0
+							 11000 4420 1100 0 0
+							 11000 4420 900 0 0
+							 11000 4420 700 0 0
+							 11000 4460 500 1 0>;
+			strategy_temp_little_cool =	<20000 4480 3000 0 0
+							 20000 4480 2700 0 0
+							 20000 4480 2400 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 750 1 0>;
+			strategy_temp_normal_low =	<20000 4280 4000 0 0
+							 20000 4280 3700 0 0
+							 20000 4280 3400 0 0
+							 20000 4480 3300 0 0
+							 20000 4480 3000 0 0
+							 20000 4480 2700 0 0
+							 20000 4480 2400 0 0
+							 20000 4520 2300 0 0
+							 20000 4520 2200 0 0
+							 20000 4520 2100 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 900 0 0
+							 20000 4520 800 0 0
+							 20000 4520 750 1 0>;
+			strategy_temp_normal_high =	<20000 4280 4000 0 0
+							 20000 4280 3700 0 0
+							 20000 4280 3400 0 0
+							 20000 4480 3300 0 0
+							 20000 4480 3000 0 0
+							 20000 4480 2700 0 0
+							 20000 4480 2400 0 0
+							 20000 4520 2300 0 0
+							 20000 4520 2200 0 0
+							 20000 4520 2100 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 950 1 0>;
+			strategy_temp_warm =		<11000 4130 600 1 0>;
+		};
+		strategy_soc_range_mid {
+			strategy_temp_little_cold =	<11000 4420 750 0 0
+							 11000 4460 500 1 0>;
+			strategy_temp_cool =		<11000 4420 1000 0 0
+							 11000 4420 800 0 0
+							 11000 4420 600 0 0
+							 11000 4460 500 1 0>;
+			strategy_temp_little_cool =	<20000 4480 2400 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 750 1 0>;
+			strategy_temp_normal_low =	<20000 4480 3300 0 0
+							 20000 4480 3000 0 0
+							 20000 4480 2700 0 0
+							 20000 4480 2400 0 0
+							 20000 4520 2300 0 0
+							 20000 4520 2200 0 0
+							 20000 4520 2100 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 900 0 0
+							 20000 4520 800 0 0
+							 20000 4520 750 1 0>;
+			strategy_temp_normal_high =	<20000 4480 3300 0 0
+							 20000 4480 3000 0 0
+							 20000 4480 2700 0 0
+							 20000 4480 2400 0 0
+							 20000 4520 2300 0 0
+							 20000 4520 2200 0 0
+							 20000 4520 2100 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 950 1 0>;
+			strategy_temp_warm =		<11000 4130 600 1 0>;
+		};
+		strategy_soc_range_mid_high {
+			strategy_temp_little_cold =	<11000 4420 750 0 0
+							 11000 4460 500 1 0>;
+			strategy_temp_cool =		<11000 4420 1000 0 0
+							 11000 4420 800 0 0
+							 11000 4420 600 0 0
+							 11000 4460 500 1 0>;
+			strategy_temp_little_cool =	<20000 4480 1550 0 0
+							 20000 4480 1450 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 900 0 0
+							 20000 4520 800 0 0
+							 20000 4520 750 1 0>;
+			strategy_temp_normal_low =	<20000 4520 2300 0 0
+							 20000 4520 2200 0 0
+							 20000 4520 2100 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 900 0 0
+							 20000 4520 800 0 0
+							 20000 4520 750 1 0>;
+			strategy_temp_normal_high =	<20000 4520 2300 0 0
+							 20000 4520 2200 0 0
+							 20000 4520 2100 0 0
+							 20000 4520 2000 0 0
+							 20000 4520 1900 0 0
+							 20000 4520 1800 0 0
+							 20000 4520 1700 0 0
+							 20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 950 1 0>;
+			strategy_temp_warm =		<11000 4130 600 1 0>;
+		};
+		strategy_soc_range_high {
+			strategy_temp_little_cold =	<11000 4460 500 1 0>;
+			strategy_temp_cool =		<11000 4460 500 1 0>;
+			strategy_temp_little_cool =	<11000 4520 1200 0 0
+							 11000 4520 1100 0 0
+							 11000 4520 1000 0 0
+							 11000 4520 900 0 0
+							 11000 4520 800 0 0
+							 11000 4520 750 1 0>;
+			strategy_temp_normal_low =	<20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 900 0 0
+							 20000 4520 800 0 0
+							 20000 4520 750 1 0>;
+			strategy_temp_normal_high =	<20000 4520 1600 0 0
+							 20000 4520 1500 0 0
+							 20000 4520 1400 0 0
+							 20000 4520 1300 0 0
+							 20000 4520 1200 0 0
+							 20000 4520 1100 0 0
+							 20000 4520 1000 0 0
+							 20000 4520 950 1 0>;
+			strategy_temp_warm =		<11000 4130 600 1 0>;
+		};
+	};
 
 			pps_charge_low_curr_full {
 				strategy_temp_little_cool = <0x5dc 0x11a8 0x00 0x578 0x11a3 0x00 0x4b0 0x1194 0x00 0x3e8 0x118a 0x00 0x320 0x1180 0x01>;
@@ -362,6 +692,63 @@
 				strategy_temp_normal_high = <0x640 0x11a8 0x00 0x5dc 0x11a3 0x00 0x514 0x1194 0x00 0x44c 0x118a 0x00 0x384 0x1180 0x01>;
 			};
 		
+	};
+};
+
+&pm8350_gpios {
+	cape_charger_ntc: charger-ntc-state {
+		pins = "gpio2", "gpio3", "gpio5";
+		function = "normal";
+		bias-high-impedance;
+	};
+};
+
+&pm8350c_gpios {
+	cape_dischg_enable: charger-dischg-enable-state {
+		pins = "gpio9";
+		function = "normal";
+		bias-disable;
+		power-source = <0>;
+		qcom,drive-strength = <3>;
+		output-high;
+	};
+
+	cape_dischg_disable: charger-dischg-disable-state {
+		pins = "gpio9";
+		function = "normal";
+		bias-disable;
+		power-source = <0>;
+		qcom,drive-strength = <3>;
+		output-low;
+	};
+};
+
+&pmk8350_vadc {
+	usb-temp@14a {
+		reg = <PM8350_ADC7_GPIO1_100K_PU(1)>;
+		label = "usb_temp_adc";
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,scale-fn-type = <5>;
+	};
+
+	usb-supplementary-temp@14b {
+		reg = <PM8350_ADC7_GPIO2_100K_PU(1)>;
+		label = "usb_supplementary_temp_adc";
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,scale-fn-type = <5>;
+	};
+
+	subboard-temp@14d {
+		reg = <PM8350_ADC7_GPIO4_100K_PU(1)>;
+		label = "subboard_temp_adc";
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,scale-fn-type = <5>;
 	};
 };
 
@@ -388,11 +775,32 @@
 		status = "okay";
 		compatible = "oplus,sc8571-master";
 		reg = <0x65>;
+		qcom,ucp_gpio = <&tlmm 66 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "ucp_int_active", "ucp_int_sleep";
+		pinctrl-0 = <&cape_ucp_active>;
+		pinctrl-1 = <&cape_ucp_sleep>;
 	};
 
 	sc8571_slave: sc8571-slave@67 {
 		status = "okay";
 		compatible = "oplus,sc8571-slave";
 		reg = <0x67>;
+	};
+};
+
+&tlmm {
+	cape_ucp_active: cape-ucp-active-state {
+		pins = "gpio66";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		input-enable;
+	};
+	cape_ucp_sleep: cape-ucp-sleep-state {
+		pins = "gpio66";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		input-enable;
 	};
 };

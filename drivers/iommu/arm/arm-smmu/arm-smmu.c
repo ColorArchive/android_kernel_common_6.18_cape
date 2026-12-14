@@ -2289,13 +2289,33 @@ static void arm_smmu_device_remove(struct platform_device *pdev)
 static int __maybe_unused arm_smmu_runtime_resume(struct device *dev)
 {
 	struct arm_smmu_device *smmu = dev_get_drvdata(dev);
+	bool gpu = of_device_is_compatible(dev->of_node, "qcom,adreno-smmu");
+	u64 gpu_ttbr0 = 0;
 	int ret;
 
 	ret = clk_bulk_enable(smmu->num_clks, smmu->clks);
 	if (ret)
 		return ret;
 
+	if (gpu) {
+		gpu_ttbr0 = arm_smmu_cb_readq(smmu, 0, ARM_SMMU_CB_TTBR0);
+		dev_info_ratelimited(dev,
+			"GPU SMMU resume before reset: ttbr0=%#llx cached=%#llx actlr=%#x reset=%ps\n",
+			gpu_ttbr0,
+			smmu->cbs[0].ttbr[0],
+			arm_smmu_cb_read(smmu, 0, ARM_SMMU_CB_ACTLR),
+			smmu->impl ? smmu->impl->reset : NULL);
+	}
+
 	arm_smmu_device_reset(smmu);
+
+	if (gpu && gpu_ttbr0) {
+		arm_smmu_cb_writeq(smmu, 0, ARM_SMMU_CB_TTBR0, gpu_ttbr0);
+		dev_info_ratelimited(dev,
+			"GPU SMMU resume: restored live ttbr0=%#llx actlr=%#x\n",
+			arm_smmu_cb_readq(smmu, 0, ARM_SMMU_CB_TTBR0),
+			arm_smmu_cb_read(smmu, 0, ARM_SMMU_CB_ACTLR));
+	}
 
 	return 0;
 }

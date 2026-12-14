@@ -13,6 +13,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/msm_drm_notify.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
 
@@ -21,6 +22,8 @@
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
+#include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
 
 struct oneplus_rm692e5 {
 	struct drm_panel panel;
@@ -29,11 +32,23 @@ struct oneplus_rm692e5 {
 	struct regulator_bulk_data supplies[2];
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *vout_gpio;
+	struct drm_connector *connector;
+	bool boot_supplies_enabled;
 };
 
 static inline struct oneplus_rm692e5 *to_oneplus_rm692e5(struct drm_panel *panel)
 {
 	return container_of(panel, struct oneplus_rm692e5, panel);
+}
+
+static void oneplus_rm692e5_notify(unsigned long event, int blank)
+{
+	struct msm_drm_notifier notification = {
+		.id = MSM_DRM_PRIMARY_DISPLAY,
+		.data = &blank,
+	};
+
+	msm_drm_notifier_call_chain(event, &notification);
 }
 
 static void oneplus_rm692e5_reset(struct oneplus_rm692e5 *ctx)
@@ -246,28 +261,61 @@ static int oneplus_rm692e5_prepare(struct drm_panel *panel)
 	struct drm_dsc_picture_parameter_set pps;
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
-	dsi_ctx.accum_err = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	/* Transfer the probe-time power vote to the normal panel lifecycle (6.6 cont_splash). */
+	if (ctx->boot_supplies_enabled)
+		ctx->boot_supplies_enabled = false;
+	else
+		dsi_ctx.accum_err = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 	if (dsi_ctx.accum_err)
 		return dsi_ctx.accum_err;
+	oneplus_rm692e5_notify(MSM_DRM_EARLY_EVENT_BLANK, MSM_DRM_BLANK_UNBLANK);
 
-	if (ctx->vout_gpio)
-		gpiod_set_value_cansleep(ctx->vout_gpio, 1);
+	/* Leave bootloader GPIO levels untouched until Android first modeset. */
+	if (ctx->vout_gpio) {
+		dsi_ctx.accum_err = gpiod_direction_output(ctx->vout_gpio, 1);
+		if (dsi_ctx.accum_err)
+			goto disable_regulators;
+	}
+	dsi_ctx.accum_err = gpiod_direction_output(ctx->reset_gpio, 0);
+	if (dsi_ctx.accum_err)
+		goto power_off_vout;
 
 	oneplus_rm692e5_reset(ctx);
 	oneplus_rm692e5_on(&dsi_ctx);
+	if (ctx->connector && ctx->connector->state &&
+	    ctx->connector->state->crtc) {
+		const struct drm_display_mode *mode =
+			&ctx->connector->state->crtc->state->adjusted_mode;
+		unsigned int refresh = drm_mode_vrefresh(mode);
+
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfe, 0x40);
+		if (refresh == 60)
+			mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbd, 0x00);
+		else if (refresh == 90)
+			mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbd, 0x06);
+		else
+			mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbd, 0x05);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfe, 0x00);
+	}
 
 	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
 	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
 	mipi_dsi_compression_mode_ext_multi(&dsi_ctx, true, MIPI_DSI_COMPRESSION_DSC, 0);
 	mipi_dsi_msleep(&dsi_ctx, 28);
 
-	if (dsi_ctx.accum_err) {
-		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		if (ctx->vout_gpio)
-			gpiod_set_value_cansleep(ctx->vout_gpio, 0);
-		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
-	}
+	if (dsi_ctx.accum_err)
+		goto power_off;
 
+	oneplus_rm692e5_notify(MSM_DRM_EVENT_BLANK, MSM_DRM_BLANK_UNBLANK);
+	return 0;
+
+power_off:
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+power_off_vout:
+	if (ctx->vout_gpio)
+		gpiod_set_value_cansleep(ctx->vout_gpio, 0);
+disable_regulators:
+	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 	return dsi_ctx.accum_err;
 }
 
@@ -276,7 +324,9 @@ static int oneplus_rm692e5_disable(struct drm_panel *panel)
 	struct oneplus_rm692e5 *ctx = to_oneplus_rm692e5(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
+	oneplus_rm692e5_notify(MSM_DRM_EARLY_EVENT_BLANK, MSM_DRM_BLANK_POWERDOWN);
 	oneplus_rm692e5_off(&dsi_ctx);
+	oneplus_rm692e5_notify(MSM_DRM_EVENT_BLANK, MSM_DRM_BLANK_POWERDOWN);
 
 	return dsi_ctx.accum_err;
 }
@@ -311,18 +361,29 @@ static int oneplus_rm692e5_get_modes(struct drm_panel *panel,
 				     struct drm_connector *connector)
 {
 	struct drm_display_mode *mode;
+	struct oneplus_rm692e5 *ctx = to_oneplus_rm692e5(panel);
+	static const unsigned int refresh_rates[] = { 120, 90, 60 };
+	unsigned int i;
 
-	mode = drm_mode_duplicate(connector->dev, &oneplus_rm692e5_mode);
-	if (!mode)
-		return -ENOMEM;
-
-	drm_mode_set_name(mode);
-	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
-	connector->display_info.width_mm = mode->width_mm;
-	connector->display_info.height_mm = mode->height_mm;
-	drm_mode_probed_add(connector, mode);
-
-	return 1;
+	ctx->connector = connector;
+	for (i = 0; i < ARRAY_SIZE(refresh_rates); i++) {
+		mode = drm_mode_duplicate(connector->dev, &oneplus_rm692e5_mode);
+		if (!mode)
+			return -ENOMEM;
+		mode->hsync_start = 1080 + (refresh_rates[i] == 90 ? 10 :
+					 refresh_rates[i] == 60 ? 8 : 9);
+		mode->hsync_end = mode->hsync_start + 2;
+		mode->htotal = mode->hsync_end + 21;
+		mode->clock = mode->htotal * mode->vtotal * refresh_rates[i] / 1000;
+		drm_mode_set_name(mode);
+		mode->type = DRM_MODE_TYPE_DRIVER;
+		if (!i)
+			mode->type |= DRM_MODE_TYPE_PREFERRED;
+		connector->display_info.width_mm = mode->width_mm;
+		connector->display_info.height_mm = mode->height_mm;
+		drm_mode_probed_add(connector, mode);
+	}
+	return ARRAY_SIZE(refresh_rates);
 }
 
 static const struct drm_panel_funcs oneplus_rm692e5_panel_funcs = {
@@ -336,13 +397,18 @@ static int oneplus_rm692e5_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
 	u16 brightness = backlight_get_brightness(bl);
+	unsigned long mode_flags = dsi->mode_flags;
+	const u8 page[] = { 0xfe, 0x00 };
 	int ret;
 
-	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+	/* RM692E5 stock timings select the DCS register page before DBV. */
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	ret = mipi_dsi_dcs_write_buffer(dsi, page, sizeof(page));
+	if (ret >= 0)
+		ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+	dsi->mode_flags = mode_flags;
 	if (ret < 0)
 		return ret;
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
 	return 0;
 }
@@ -351,13 +417,14 @@ static int oneplus_rm692e5_bl_get_brightness(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
 	u16 brightness;
+	unsigned long mode_flags = dsi->mode_flags;
 	int ret;
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	ret = mipi_dsi_dcs_get_display_brightness_large(dsi, &brightness);
+	dsi->mode_flags = mode_flags;
 	if (ret < 0)
 		return ret;
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
 	return brightness;
 }
@@ -381,6 +448,14 @@ oneplus_rm692e5_create_backlight(struct mipi_dsi_device *dsi)
 					      &oneplus_rm692e5_bl_ops, &props);
 }
 
+static void oneplus_rm692e5_release_boot_supplies(void *data)
+{
+	struct oneplus_rm692e5 *ctx = data;
+
+	if (ctx->boot_supplies_enabled)
+		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+}
+
 static int oneplus_rm692e5_probe(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
@@ -399,12 +474,21 @@ static int oneplus_rm692e5_probe(struct mipi_dsi_device *dsi)
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "Failed to get regulators\n");
 
-	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	/* Keep ABL's panel powered while Android has no scanout buffer yet. */
+	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "Failed to retain panel power\n");
+	ctx->boot_supplies_enabled = true;
+	ret = devm_add_action_or_reset(dev, oneplus_rm692e5_release_boot_supplies, ctx);
+	if (ret < 0)
+		return ret;
+
+	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset-gpios\n");
 
-	ctx->vout_gpio = devm_gpiod_get_optional(dev, "vout", GPIOD_OUT_HIGH);
+	ctx->vout_gpio = devm_gpiod_get_optional(dev, "vout", GPIOD_ASIS);
 	if (IS_ERR(ctx->vout_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->vout_gpio),
 				     "Failed to get vout-gpios\n");
