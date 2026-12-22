@@ -594,7 +594,7 @@
  * upstream kernel itself.
  */
 / {
-	qcom,msm-id = <0x212 0x10000>;
+	qcom,msm-id = <0x212 0x10000>, <0x213 0x10000>, <0x21c 0x10000>, <0x24f 0x10000>;
 	qcom,board-id = <0 0>;
 };
 

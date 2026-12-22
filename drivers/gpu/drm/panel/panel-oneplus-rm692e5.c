@@ -393,19 +393,46 @@ static const struct drm_panel_funcs oneplus_rm692e5_panel_funcs = {
 	.get_modes = oneplus_rm692e5_get_modes,
 };
 
+static struct backlight_device *g_primary_bl;
+static struct backlight_device *g_mirror_bl;
+
 static int oneplus_rm692e5_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
 	u16 brightness = backlight_get_brightness(bl);
+	if (bl == g_primary_bl && g_mirror_bl)
+		g_mirror_bl->props.brightness = brightness;
+	else if (bl == g_mirror_bl && g_primary_bl)
+		g_primary_bl->props.brightness = brightness;
 	unsigned long mode_flags = dsi->mode_flags;
 	const u8 page[] = { 0xfe, 0x00 };
 	int ret;
 
 	/* RM692E5 stock timings select the DCS register page before DBV. */
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	/*
+	 * ColorOS 17 (13-bit 0..8191) maps 0..2048 -> 0..3515 and 2048..8191 -> 3515..4045
+	 * onto our 12-bit sysfs backlight. Invert that kink so RM692E5 DBV scales smoothly
+	 * across the entire slider from 1..4095.
+	 */
+	u16 dbv = 0;
+	if (brightness > 0) {
+		u32 setting;
+		if (brightness <= 3515)
+			setting = ((u32)brightness * 2048U) / 3515U;
+		else if (brightness < 4045)
+			setting = 2048U + (((u32)(brightness - 3515U) * 6143U) / 530U);
+		else
+			setting = 8191U;
+		dbv = (u16)((setting * 4095U) / 8191U);
+		if (dbv < 1)
+			dbv = 1;
+		if (dbv > 4095)
+			dbv = 4095;
+	}
 	ret = mipi_dsi_dcs_write_buffer(dsi, page, sizeof(page));
 	if (ret >= 0)
-		ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+		ret = mipi_dsi_dcs_set_display_brightness_large(dsi, dbv);
 	dsi->mode_flags = mode_flags;
 	if (ret < 0)
 		return ret;
@@ -444,8 +471,12 @@ oneplus_rm692e5_create_backlight(struct mipi_dsi_device *dsi)
 		.max_brightness = 4095,
 	};
 
-	return devm_backlight_device_register(dev, dev_name(dev), dev, dsi,
-					      &oneplus_rm692e5_bl_ops, &props);
+	g_primary_bl = devm_backlight_device_register(dev, dev_name(dev), dev, dsi,
+						      &oneplus_rm692e5_bl_ops, &props);
+	if (!IS_ERR(g_primary_bl))
+		g_mirror_bl = devm_backlight_device_register(dev, "panel0-backlight", dev, dsi,
+							     &oneplus_rm692e5_bl_ops, &props);
+	return g_primary_bl;
 }
 
 static void oneplus_rm692e5_release_boot_supplies(void *data)
