@@ -12,10 +12,13 @@
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/kobject.h>
 #include <linux/module.h>
 #include <linux/msm_drm_notify.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/sysfs.h>
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
@@ -34,6 +37,9 @@ struct oneplus_rm692e5 {
 	struct gpio_desc *vout_gpio;
 	struct drm_connector *connector;
 	bool boot_supplies_enabled;
+	struct mutex bl_lock;
+	bool hbm_on;
+	u16 last_dbv;
 };
 
 static inline struct oneplus_rm692e5 *to_oneplus_rm692e5(struct drm_panel *panel)
@@ -49,6 +55,16 @@ static void oneplus_rm692e5_notify(unsigned long event, int blank)
 	};
 
 	msm_drm_notifier_call_chain(event, &notification);
+}
+
+static void oneplus_rm692e5_notify_fp(bool ui_ready)
+{
+	struct msm_drm_notifier notification = {
+		.id = MSM_DRM_PRIMARY_DISPLAY,
+		.data = &ui_ready,
+	};
+
+	msm_drm_notifier_call_chain(MSM_DRM_ONSCREENFINGERPRINT_EVENT, &notification);
 }
 
 static void oneplus_rm692e5_reset(struct oneplus_rm692e5 *ctx)
@@ -323,6 +339,14 @@ static int oneplus_rm692e5_disable(struct drm_panel *panel)
 {
 	struct oneplus_rm692e5 *ctx = to_oneplus_rm692e5(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	bool was_hbm;
+
+	mutex_lock(&ctx->bl_lock);
+	was_hbm = ctx->hbm_on;
+	ctx->hbm_on = false;
+	mutex_unlock(&ctx->bl_lock);
+	if (was_hbm)
+		oneplus_rm692e5_notify_fp(false);
 
 	oneplus_rm692e5_notify(MSM_DRM_EARLY_EVENT_BLANK, MSM_DRM_BLANK_POWERDOWN);
 	oneplus_rm692e5_off(&dsi_ctx);
@@ -395,29 +419,20 @@ static const struct drm_panel_funcs oneplus_rm692e5_panel_funcs = {
 
 static struct backlight_device *g_primary_bl;
 static struct backlight_device *g_mirror_bl;
+static struct kobject *oplus_display_kobj;
+static struct oneplus_rm692e5 *g_panel_ctx;
 
-static int oneplus_rm692e5_bl_update_status(struct backlight_device *bl)
+static u16 oneplus_rm692e5_brightness_to_dbv(u16 brightness)
 {
-	struct mipi_dsi_device *dsi = bl_get_data(bl);
-	u16 brightness = backlight_get_brightness(bl);
-	if (bl == g_primary_bl && g_mirror_bl)
-		g_mirror_bl->props.brightness = brightness;
-	else if (bl == g_mirror_bl && g_primary_bl)
-		g_primary_bl->props.brightness = brightness;
-	unsigned long mode_flags = dsi->mode_flags;
-	const u8 page[] = { 0xfe, 0x00 };
-	int ret;
-
-	/* RM692E5 stock timings select the DCS register page before DBV. */
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-	/*
-	 * ColorOS 17 (13-bit 0..8191) maps 0..2048 -> 0..3515 and 2048..8191 -> 3515..4045
-	 * onto our 12-bit sysfs backlight. Invert that kink so RM692E5 DBV scales smoothly
-	 * across the entire slider from 1..4095.
-	 */
 	u16 dbv = 0;
+
 	if (brightness > 0) {
 		u32 setting;
+		/*
+		 * ColorOS 17 (13-bit 0..8191) maps 0..2048 -> 0..3515 and
+		 * 2048..8191 -> 3515..4045 onto our 12-bit sysfs backlight.
+		 * Invert that kink so RM692E5 DBV scales smoothly 1..4095.
+		 */
 		if (brightness <= 3515)
 			setting = ((u32)brightness * 2048U) / 3515U;
 		else if (brightness < 4045)
@@ -430,14 +445,101 @@ static int oneplus_rm692e5_bl_update_status(struct backlight_device *bl)
 		if (dbv > 4095)
 			dbv = 4095;
 	}
+	return dbv;
+}
+
+static int oneplus_rm692e5_write_dbv(struct mipi_dsi_device *dsi, u16 dbv)
+{
+	unsigned long mode_flags = dsi->mode_flags;
+	const u8 page[] = { 0xfe, 0x00 };
+	int ret;
+
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	ret = mipi_dsi_dcs_write_buffer(dsi, page, sizeof(page));
 	if (ret >= 0)
 		ret = mipi_dsi_dcs_set_display_brightness_large(dsi, dbv);
 	dsi->mode_flags = mode_flags;
 	if (ret < 0)
 		return ret;
-
 	return 0;
+}
+
+static int oneplus_rm692e5_set_hbm(struct oneplus_rm692e5 *ctx, bool enable)
+{
+	struct mipi_dsi_device *dsi;
+	unsigned long mode_flags;
+	const u8 page[] = { 0xfe, 0x00 };
+	u16 dbv;
+	int ret = 0;
+
+	if (!ctx || !ctx->dsi)
+		return -ENODEV;
+	dsi = ctx->dsi;
+
+	mutex_lock(&ctx->bl_lock);
+	mode_flags = dsi->mode_flags;
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	if (enable) {
+		/* RM692E5 stock HBM ON: FE 00, wait 9ms, 51 0F FF */
+		ret = mipi_dsi_dcs_write_buffer(dsi, page, sizeof(page));
+		if (ret >= 0) {
+			msleep(9);
+			ret = mipi_dsi_dcs_set_display_brightness_large(dsi, 0x0fff);
+		}
+	} else {
+		dbv = ctx->last_dbv;
+		if (!dbv && ctx->panel.backlight)
+			dbv = oneplus_rm692e5_brightness_to_dbv(
+				backlight_get_brightness(ctx->panel.backlight));
+		/* Restore normal backlight page first. */
+		ret = mipi_dsi_dcs_write_buffer(dsi, page, sizeof(page));
+		if (ret >= 0)
+			ret = mipi_dsi_dcs_set_display_brightness_large(dsi, dbv);
+	}
+	dsi->mode_flags = mode_flags;
+	if (ret >= 0)
+		ctx->hbm_on = enable;
+	mutex_unlock(&ctx->bl_lock);
+
+	if (ret >= 0) {
+		if (enable) {
+			/* Allow HBM to latch before telling userspace UI is ready. */
+			msleep(20);
+			oneplus_rm692e5_notify_fp(true);
+		} else {
+			oneplus_rm692e5_notify_fp(false);
+		}
+	}
+	return ret < 0 ? ret : 0;
+}
+
+static int oneplus_rm692e5_bl_update_status(struct backlight_device *bl)
+{
+	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct oneplus_rm692e5 *ctx = mipi_dsi_get_drvdata(dsi);
+	u16 brightness = backlight_get_brightness(bl);
+	u16 dbv;
+	int ret = 0;
+
+	if (bl == g_primary_bl && g_mirror_bl)
+		g_mirror_bl->props.brightness = brightness;
+	else if (bl == g_mirror_bl && g_primary_bl)
+		g_primary_bl->props.brightness = brightness;
+
+	dbv = oneplus_rm692e5_brightness_to_dbv(brightness);
+
+	if (ctx) {
+		mutex_lock(&ctx->bl_lock);
+		ctx->last_dbv = dbv;
+		/* Stock filters backlight writes while HBM is active. */
+		if (!ctx->hbm_on)
+			ret = oneplus_rm692e5_write_dbv(dsi, dbv);
+		mutex_unlock(&ctx->bl_lock);
+	} else {
+		ret = oneplus_rm692e5_write_dbv(dsi, dbv);
+	}
+
+	return ret;
 }
 
 static int oneplus_rm692e5_bl_get_brightness(struct backlight_device *bl)
@@ -477,6 +579,82 @@ oneplus_rm692e5_create_backlight(struct mipi_dsi_device *dsi)
 		g_mirror_bl = devm_backlight_device_register(dev, "panel0-backlight", dev, dsi,
 							     &oneplus_rm692e5_bl_ops, &props);
 	return g_primary_bl;
+}
+
+/* OPLUS display sysfs compatibility consumed by ColorOS fingerprint HAL. */
+static ssize_t oplus_display_hbm_show(struct kobject *kobj,
+				      struct kobj_attribute *attr, char *buf)
+{
+	if (!g_panel_ctx)
+		return -ENODEV;
+	return sysfs_emit(buf, "%d\n", g_panel_ctx->hbm_on ? 1 : 0);
+}
+
+static ssize_t oplus_display_hbm_store(struct kobject *kobj,
+				       struct kobj_attribute *attr,
+				       const char *buf, size_t count)
+{
+	unsigned int val;
+	int ret;
+
+	if (!g_panel_ctx)
+		return -ENODEV;
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+	ret = oneplus_rm692e5_set_hbm(g_panel_ctx, val != 0);
+	return ret < 0 ? ret : count;
+}
+
+static ssize_t oplus_display_panel_serial_number_show(struct kobject *kobj,
+						       struct kobj_attribute *attr,
+						       char *buf)
+{
+	return sysfs_emit(buf, "BOE1024\n");
+}
+
+static struct kobj_attribute oplus_display_hbm_attr =
+	__ATTR(hbm, 0644, oplus_display_hbm_show, oplus_display_hbm_store);
+static struct kobj_attribute oplus_display_panel_serial_number_attr =
+	__ATTR(panel_serial_number, 0444,
+	       oplus_display_panel_serial_number_show, NULL);
+
+static struct attribute *oplus_display_attrs[] = {
+	&oplus_display_hbm_attr.attr,
+	&oplus_display_panel_serial_number_attr.attr,
+	NULL,
+};
+
+static const struct attribute_group oplus_display_attr_group = {
+	.attrs = oplus_display_attrs,
+};
+
+static void oneplus_rm692e5_create_oplus_sysfs(struct oneplus_rm692e5 *ctx)
+{
+	int ret;
+
+	oplus_display_kobj = kobject_create_and_add("oplus_display", kernel_kobj);
+	if (!oplus_display_kobj) {
+		pr_warn("panel-oneplus-rm692e5: failed to create oplus_display kobject\n");
+		return;
+	}
+	ret = sysfs_create_group(oplus_display_kobj, &oplus_display_attr_group);
+	if (ret) {
+		pr_warn("panel-oneplus-rm692e5: failed to create oplus_display attrs: %d\n", ret);
+		kobject_put(oplus_display_kobj);
+		oplus_display_kobj = NULL;
+		return;
+	}
+	g_panel_ctx = ctx;
+}
+
+static void oneplus_rm692e5_remove_oplus_sysfs(void)
+{
+	g_panel_ctx = NULL;
+	if (oplus_display_kobj) {
+		sysfs_remove_group(oplus_display_kobj, &oplus_display_attr_group);
+		kobject_put(oplus_display_kobj);
+		oplus_display_kobj = NULL;
+	}
 }
 
 static void oneplus_rm692e5_release_boot_supplies(void *data)
@@ -525,6 +703,7 @@ static int oneplus_rm692e5_probe(struct mipi_dsi_device *dsi)
 				     "Failed to get vout-gpios\n");
 
 	ctx->dsi = dsi;
+	mutex_init(&ctx->bl_lock);
 	mipi_dsi_set_drvdata(dsi, ctx);
 
 	dsi->lanes = 4;
@@ -559,6 +738,7 @@ static int oneplus_rm692e5_probe(struct mipi_dsi_device *dsi)
 		return ret;
 	}
 
+	oneplus_rm692e5_create_oplus_sysfs(ctx);
 	return 0;
 }
 
@@ -572,6 +752,7 @@ static void oneplus_rm692e5_remove(struct mipi_dsi_device *dsi)
 		dev_err(&dsi->dev, "Failed to detach from DSI host: %d\n", ret);
 
 	drm_panel_remove(&ctx->panel);
+	oneplus_rm692e5_remove_oplus_sysfs();
 }
 
 static const struct of_device_id oneplus_rm692e5_of_match[] = {
