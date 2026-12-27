@@ -348,7 +348,7 @@ int32_t get_client_env_object(struct Object *clientEnvObj)
 }
 EXPORT_SYMBOL_GPL(get_client_env_object);
 
-#if IS_ENABLED(CONFIG_QSEECOM_COMPAT)
+#if 0 /* Disabled: real qseecom_dlkm.ko provides qseecom_process_listener_from_smcinvoke */
 
 static int load_app(struct qseecom_compat_context *cxt, const char *app_name)
 {

@@ -4928,7 +4928,7 @@ static void __qseecom_free_coherent_buf(uint32_t size,
 }
 
 
-#if IS_ENABLED(CONFIG_QSEECOM)
+#if IS_ENABLED(CONFIG_QSEECOM) || IS_ENABLED(CONFIG_QSEECOM_COMPAT)
 static int __qseecom_load_fw(struct qseecom_dev_handle *data, char *appname,
 				uint32_t *app_id)
 {
@@ -5220,7 +5220,7 @@ static int qseecom_unload_commonlib_image(void)
 	return ret;
 }
 
-#if IS_ENABLED(CONFIG_QSEECOM)
+#if IS_ENABLED(CONFIG_QSEECOM) || IS_ENABLED(CONFIG_QSEECOM_COMPAT)
 static int __qseecom_start_app(struct qseecom_handle **handle,
 						char *app_name, uint32_t size)
 {
@@ -5576,7 +5576,7 @@ static int __qseecom_process_listener_from_smcinvoke(uint32_t *result,
 	return ret;
 }
 
-#if IS_ENABLED(CONFIG_QSEECOM)
+#if IS_ENABLED(CONFIG_QSEECOM) || IS_ENABLED(CONFIG_QSEECOM_COMPAT)
 #if IS_ENABLED(CONFIG_QSEECOM_PROXY)
 const static struct qseecom_drv_ops qseecom_driver_ops = {
 	.qseecom_send_command = __qseecom_send_command,
@@ -8524,6 +8524,9 @@ long qseecom_ioctl(struct file *file,
 		pr_err("QSEECOM_IOCTL_FBE_CLEAR_KEY IOCTL is deprecated\n");
 		return -EINVAL;
 	}
+	case _IO(QSEECOM_IOC_MAGIC, 11): /* QSEECOM_IOCTL_PERF_ENABLE_REQ */
+	case _IO(QSEECOM_IOC_MAGIC, 12): /* QSEECOM_IOCTL_PERF_DISABLE_REQ */
+		return 0;
 	default:
 		pr_err("Invalid IOCTL: 0x%x\n", cmd);
 		return -ENOIOCTLCMD;

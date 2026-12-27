@@ -447,6 +447,51 @@ static void dpu_kms_disable_commit(struct msm_kms *kms)
 	pm_runtime_put_sync(&dpu_kms->pdev->dev);
 }
 
+static DEFINE_MUTEX(g_seamless_rr_lock);
+static int (*g_seamless_rr_cb)(unsigned int refresh);
+
+void msm_drm_register_seamless_rr_cb(int (*cb)(unsigned int refresh));
+void msm_drm_register_seamless_rr_cb(int (*cb)(unsigned int refresh))
+{
+	mutex_lock(&g_seamless_rr_lock);
+	g_seamless_rr_cb = cb;
+	mutex_unlock(&g_seamless_rr_lock);
+}
+EXPORT_SYMBOL_GPL(msm_drm_register_seamless_rr_cb);
+
+static void dpu_kms_prepare_commit(struct msm_kms *kms, struct drm_atomic_state *state)
+{
+	struct drm_crtc *crtc;
+	struct drm_crtc_state *new_crtc_state;
+	int i;
+
+	for_each_new_crtc_in_state(state, crtc, new_crtc_state, i) {
+		struct dpu_crtc_state *dpu_cstate = to_dpu_crtc_state(new_crtc_state);
+		struct drm_encoder *encoder;
+		unsigned int refresh;
+		int (*cb)(unsigned int);
+
+		if (!dpu_cstate->seamless_rr_changed)
+			continue;
+		dpu_cstate->seamless_rr_changed = false;
+
+		refresh = drm_mode_vrefresh(&new_crtc_state->adjusted_mode);
+		drm_for_each_encoder_mask(encoder, state->dev, new_crtc_state->encoder_mask)
+			dpu_encoder_seamless_rr_update(encoder, &new_crtc_state->adjusted_mode);
+
+		crtc->hwmode = new_crtc_state->adjusted_mode;
+		drm_calc_timestamping_constants(crtc, &new_crtc_state->adjusted_mode);
+
+		mutex_lock(&g_seamless_rr_lock);
+		cb = g_seamless_rr_cb;
+		mutex_unlock(&g_seamless_rr_lock);
+		if (cb)
+			cb(refresh);
+
+		pr_info("dpu: seamless refresh rate switch -> %u Hz\n", refresh);
+	}
+}
+
 static int dpu_kms_check_mode_changed(struct msm_kms *kms, struct drm_atomic_state *state)
 {
 	struct drm_crtc_state *new_crtc_state;
@@ -1079,6 +1124,7 @@ static const struct msm_kms_funcs kms_funcs = {
 	.enable_commit   = dpu_kms_enable_commit,
 	.disable_commit  = dpu_kms_disable_commit,
 	.check_mode_changed = dpu_kms_check_mode_changed,
+	.prepare_commit  = dpu_kms_prepare_commit,
 	.flush_commit    = dpu_kms_flush_commit,
 	.wait_flush      = dpu_kms_wait_flush,
 	.complete_commit = dpu_kms_complete_commit,

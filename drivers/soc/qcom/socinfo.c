@@ -783,6 +783,24 @@ static void socinfo_debugfs_init(struct qcom_socinfo *qcom_socinfo,
 static void socinfo_debugfs_exit(struct qcom_socinfo *qcom_socinfo) {  }
 #endif /* CONFIG_DEBUG_FS */
 
+static u32 socinfo_chip_family;
+
+static ssize_t chip_family_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "0x%x\n", socinfo_chip_family);
+}
+static DEVICE_ATTR_RO(chip_family);
+
+static struct attribute *socinfo_custom_attrs[] = {
+	&dev_attr_chip_family.attr,
+	NULL,
+};
+
+static const struct attribute_group socinfo_custom_attr_group = {
+	.attrs = socinfo_custom_attrs,
+};
+
 static int qcom_socinfo_probe(struct platform_device *pdev)
 {
 	struct qcom_socinfo *qs;
@@ -817,6 +835,11 @@ static int qcom_socinfo_probe(struct platform_device *pdev)
 							le32_to_cpu(info->serial_num));
 		if (!qs->attr.serial_number)
 			return -ENOMEM;
+	}
+
+	if (offsetofend(struct socinfo, chip_family) <= item_size) {
+		socinfo_chip_family = le32_to_cpu(info->chip_family);
+		qs->attr.custom_attr_group = &socinfo_custom_attr_group;
 	}
 
 	qs->soc_dev = soc_device_register(&qs->attr);

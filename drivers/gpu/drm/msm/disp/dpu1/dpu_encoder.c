@@ -2734,7 +2734,57 @@ static void dpu_encoder_frame_done_timeout(struct timer_list *t)
 	dpu_crtc_frame_event_cb(dpu_enc->crtc, event);
 }
 
+static int dpu_encoder_virt_atomic_check(struct drm_encoder *drm_enc,
+					 struct drm_crtc_state *crtc_state,
+					 struct drm_connector_state *conn_state)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+	struct drm_crtc_state *old_crtc_state;
+
+	if (!dpu_enc->disp_info.is_cmd_mode || !crtc_state->state)
+		return 0;
+
+	old_crtc_state = drm_atomic_get_old_crtc_state(crtc_state->state,
+						       crtc_state->crtc);
+	if (old_crtc_state && old_crtc_state->active && crtc_state->active &&
+	    crtc_state->mode_changed && !crtc_state->active_changed &&
+	    !crtc_state->connectors_changed &&
+	    old_crtc_state->mode.hdisplay == crtc_state->mode.hdisplay &&
+	    old_crtc_state->mode.vdisplay == crtc_state->mode.vdisplay &&
+	    old_crtc_state->mode.vtotal == crtc_state->mode.vtotal &&
+	    drm_mode_vrefresh(&old_crtc_state->mode) !=
+	    drm_mode_vrefresh(&crtc_state->mode)) {
+		crtc_state->mode_changed = false;
+		to_dpu_crtc_state(crtc_state)->seamless_rr_changed = true;
+	}
+
+	return 0;
+}
+
+void dpu_encoder_seamless_rr_update(struct drm_encoder *drm_enc,
+				    const struct drm_display_mode *adj_mode)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+	int i;
+
+	if (!dpu_enc || !adj_mode || !dpu_enc->disp_info.is_cmd_mode)
+		return;
+
+	mutex_lock(&dpu_enc->enc_lock);
+	if (dpu_enc->enabled) {
+		for (i = 0; i < dpu_enc->num_phys_encs; i++) {
+			struct dpu_encoder_phys *phys = dpu_enc->phys_encs[i];
+			if (!phys)
+				continue;
+			phys->cached_mode = *adj_mode;
+			dpu_encoder_phys_cmd_update_tearcheck(phys);
+		}
+	}
+	mutex_unlock(&dpu_enc->enc_lock);
+}
+
 static const struct drm_encoder_helper_funcs dpu_encoder_helper_funcs = {
+	.atomic_check = dpu_encoder_virt_atomic_check,
 	.atomic_mode_set = dpu_encoder_virt_atomic_mode_set,
 	.atomic_disable = dpu_encoder_virt_atomic_disable,
 	.atomic_enable = dpu_encoder_virt_atomic_enable,

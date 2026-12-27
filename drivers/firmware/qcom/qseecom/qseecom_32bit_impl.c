@@ -970,6 +970,9 @@ long qseecom_ioctl_32bit(struct file *file,
 		return ret;
 	}
 	break;
+	case _IO(QSEECOM_IOC_MAGIC, 11): /* QSEECOM_IOCTL_PERF_ENABLE_REQ */
+	case _IO(QSEECOM_IOC_MAGIC, 12): /* QSEECOM_IOCTL_PERF_DISABLE_REQ */
+		return 0;
 	default:
 		return -ENOIOCTLCMD;
 	break;
